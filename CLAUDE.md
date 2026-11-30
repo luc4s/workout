@@ -41,6 +41,10 @@ backups. Every change must keep that data working with **no migration step**:
   `stop_reason === 'refusal'` before reading content. Structured output via
   `output_config.format` with closed schemas (`additionalProperties: false`, every property
   required); keep the `sanitize*` guards in `src/coach/schema.ts` in sync with any schema change.
+- *Notes for the coach* (`Settings.coachNotes`, optional, backed up) only reach Claude (as
+  `athlete.notes`); the rule layer never reads free text.
+- Today never calls Claude by itself: the brief is only asked with the *Ask the coach* button (the
+  cache only re-shows today's last answer). Saving a note does not call Claude either.
 - The rest-screen note (`.coach-note`) stays within two lines plus one button at 960 × 600.
 - New `RunnerState.coach` / `SessionRecord.coach` fields are optional; a runner saved without them
   must still resume.

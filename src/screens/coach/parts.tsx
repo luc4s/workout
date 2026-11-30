@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { applySuggestion, canApply, suggestionId, suggestionLabel, type ApplyContext, type ApplyScope } from '../../coach/apply';
 import { modelLabel } from '../../coach/client';
@@ -18,6 +18,26 @@ export function ModelFooter(props: { model: string; fallback?: boolean; at: numb
         </button>
       )}
     </div>
+  );
+}
+
+/** "The coach is answering… 12 s" with three pulsing dots while a Claude call runs. */
+export function CoachThinking(props: { since: number; label?: string }) {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, []);
+  const sec = Math.max(0, Math.floor((now - props.since) / 1000));
+  return (
+    <span className="coach-thinking" role="status" aria-live="polite">
+      <span className="dots" aria-hidden>
+        <i />
+        <i />
+        <i />
+      </span>
+      {props.label ?? 'The coach is answering…'} <span className="num faint">{sec} s</span>
+    </span>
   );
 }
 

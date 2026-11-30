@@ -40,7 +40,8 @@ animated technique guides.
   else the one not done last time.
 - **Coach** — a rule-based coach that works offline, and optionally Claude on top (see *Coach*
   below). On *Today*: which session to do and why, the targets, weights and estimated time of that
-  session, a daily brief. During a session: a note on every rest (set vs target, RIR, rest taken,
+  session, and *Notes for the coach* (free text such as "sick most of last week"). Claude is only
+  asked on Today when you tap *Ask the coach* (never on load); today's last answer is kept. During a session: a note on every rest (set vs target, RIR, rest taken,
   pace, a cue for the next set) and a bad-day switch when the first sets fall short. After: a
   review (per-exercise verdicts, work / rest / transition time, volume vs last time, RIR
   calibration, PRs) with next-time suggestions. On demand, a Claude analysis of the whole history
@@ -181,7 +182,9 @@ or on any error the rule layer alone is shown and logging is never blocked.
 What is sent (`src/coach/context.ts`): the date, your settings (body weight, pull-up max, roadmap
 stage, chosen variations and loads, rest scale), the week's coverage, the last 8 completed sessions
 compressed per exercise (variation, load, reps, RIR, duration; 4 sessions for a rest note), the rule
-layer's verdict, today's logged sets, and your session notes for the review. The training analysis
+layer's verdict, today's logged sets, your session notes for the review, and your *Notes for the
+coach* (dated, newest 10 per call, 50 for the analysis; stored in Settings so they are in backups —
+the rule layer never reads them). The training analysis
 (Today → *Ask Claude to analyse my training*, never automatic) sends every completed session (up to
 150) in full — every set with reps (left / right), RIR, load, variation, the target it was run
 against, set and rest seconds, clock time, plus session notes, rowing data and the stored review —
