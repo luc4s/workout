@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { askBrief } from '../../coach/ask';
 import { modelLabel } from '../../coach/client';
 import type { Brief } from '../../coach/schema';
-import { getCachedBrief, localDate, setCachedBrief, useCoachConfig } from '../../coach/store';
+import { coachNotesKey, getCachedBrief, localDate, setCachedBrief, useCoachConfig } from '../../coach/store';
 import { Note } from '../../components/controls';
 import { getTemplate, getVariant, targetMinOf, visibleVariants } from '../../data/program';
 import type { CoachStored, SessionRecord, SetRecord, Settings } from '../../db/db';
@@ -12,6 +12,7 @@ import { weeklyLoad } from '../../hr/metrics';
 import { weekStart } from '../../logic/schedule';
 import { localDate as localDateOf } from '../../coach/store';
 import { prepareSession } from '../../logic/session';
+import { CoachNotes } from './CoachNotes';
 import { ModelFooter, SuggestionList } from './parts';
 
 const READINESS = {
@@ -57,13 +58,14 @@ export function CoachCard(props: { sessions: SessionRecord[]; sets: SetRecord[];
 
   const ready = overview?.key === prepKey ? overview.data : undefined;
   const canAsk = !!cfg?.apiKey && cfg.brief;
+  const notesKey = coachNotesKey(settings.coachNotes);
 
   // Daily brief: cached per local day and recommended session; refetched on demand.
   const fetchBrief = async (force: boolean, signal: AbortSignal) => {
     const date = localDate(Date.now());
     if (!force) {
       const cached = await getCachedBrief<Brief>();
-      if (cached && cached.date === date && cached.templateId === rec.templateId) {
+      if (cached && cached.date === date && cached.templateId === rec.templateId && (cached.notesKey ?? '') === notesKey) {
         if (!signal.aborted) setBrief(cached.brief);
         return;
       }
@@ -90,7 +92,7 @@ export function CoachCard(props: { sessions: SessionRecord[]; sets: SetRecord[];
       const stored = { data: r.data, model: r.model, at: r.at, fallback: r.fallback };
       setBrief(stored);
       setBriefState('idle');
-      await setCachedBrief({ date, templateId: rec.templateId, brief: stored });
+      await setCachedBrief({ date, templateId: rec.templateId, brief: stored, notesKey });
     } else {
       setBriefState('error');
       setBriefError(r.message);
@@ -104,7 +106,8 @@ export function CoachCard(props: { sessions: SessionRecord[]; sets: SetRecord[];
     briefAbort.current = ac;
     fetchBrief(false, ac.signal);
     return () => ac.abort();
-  }, [canAsk, prepKey, !!ready]); // eslint-disable-line react-hooks/exhaustive-deps
+    // A new or deleted note is the manual trigger: the cached brief no longer matches and Claude is asked again.
+  }, [canAsk, prepKey, !!ready, notesKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const readiness = brief?.data.readiness ?? rec.readiness;
   const suggestions = [...rec.suggestions, ...(brief?.data.suggestions ?? [])];
@@ -198,6 +201,8 @@ export function CoachCard(props: { sessions: SessionRecord[]; sets: SetRecord[];
           </div>
         )
       )}
+
+      <CoachNotes notes={settings.coachNotes} hasKey={!!cfg?.apiKey} briefOn={!!cfg?.brief} asking={briefState === 'loading'} />
 
       {ready && ready.rows.length > 0 && (
         <div className="stack tight">

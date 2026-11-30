@@ -208,6 +208,14 @@ export interface Settings {
   rowingSound?: boolean;
   /** Go full screen when a session starts (default on). */
   sessionFullscreen?: boolean;
+  /** Free-text notes for the coach ("sick last week"), oldest first; Claude reads them, the rules do not. */
+  coachNotes?: CoachNote[];
+}
+
+export interface CoachNote {
+  /** When it was written; also its id. */
+  at: number;
+  text: string;
 }
 
 export const DEFAULT_SETTINGS: Settings = {

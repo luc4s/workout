@@ -5,10 +5,10 @@ import { db, DEFAULT_SETTINGS, type SessionRecord, type SetRecord } from '../db/
 import { recommendSession, sessionReview, trainingStats } from '../logic/coach';
 import { askAnalysis, askBrief, askReview, pingCoach } from './ask';
 import { callCoach, costOf, FALLBACK_MODEL, modelLabel, PRIMARY_MODEL } from './client';
-import { buildAnalysisContext, buildBriefContext, recentSessions } from './context';
+import { athleteNotes, buildAnalysisContext, buildBriefContext, NOTES_MAX, recentSessions } from './context';
 import { SYSTEM_PROMPT } from './prompts';
 import { ANALYSIS_SCHEMA, BRIEF_SCHEMA, parseAnalysis, parseRestNote, REST_NOTE_SCHEMA, sanitizeSuggestions } from './schema';
-import { getCoachConfig } from './store';
+import { coachNotesKey, getCoachConfig } from './store';
 
 type Body = Record<string, unknown>;
 
@@ -278,6 +278,35 @@ describe('context and prompt', () => {
     expect(JSON.stringify(ctx)).not.toContain('sk-ant');
     expect((ctx.rules as { recommended: { session: string } }).recommended.session).toBe(rec.templateId);
     expect(recentSessions(sessions, sets, 2, sessions[5].startedAt).map((r) => r.t)).toEqual(['A', 'B']);
+  });
+
+  it('athlete notes reach Claude: dated, newest first, trimmed and capped; none means no field', () => {
+    const rec = recommendSession(sessions, sets, DEFAULT_SETTINGS, monday);
+    expect(buildBriefContext({ rec, sessions, sets, settings: DEFAULT_SETTINGS, now: monday }).athlete.notes).toBeUndefined();
+    const coachNotes = Array.from({ length: 60 }, (_, i) => ({ at: monday - (60 - i) * DAY, text: `note ${i}` }));
+    coachNotes.push({ at: monday - 2 * 3600_000, text: '  Sick most of last week.  ' }, { at: monday - 3600_000, text: '   ' }, { at: monday - 1000, text: 'x'.repeat(900) });
+    const settings = { ...DEFAULT_SETTINGS, coachNotes };
+    const brief = buildBriefContext({ rec, sessions, sets, settings, now: monday });
+    expect(brief.athlete.notes).toHaveLength(NOTES_MAX);
+    expect(brief.athlete.notes![0].text).toHaveLength(400);
+    expect(brief.athlete.notes![1]).toEqual({ d: '2026-09-14 Mon', text: 'Sick most of last week.' });
+    expect(brief.athlete.notes![2].text).toBe('note 59');
+    expect(JSON.stringify(brief).length).toBeLessThan(16_000);
+    const stats = trainingStats(sessions, sets, settings, monday);
+    expect(buildAnalysisContext({ stats, sessions, sets, settings, now: monday }).athlete.notes).toHaveLength(50);
+    expect(athleteNotes({ ...DEFAULT_SETTINGS, coachNotes: [] })).toEqual([]);
+    // The brief cache key changes on add and delete, and is empty without notes (old caches stay valid).
+    expect(coachNotesKey(undefined)).toBe('');
+    expect(coachNotesKey(coachNotes.slice(0, 2))).not.toBe(coachNotesKey(coachNotes.slice(0, 3)));
+  });
+
+  it('askBrief sends the notes and the system prompt explains them', async () => {
+    const rec = recommendSession(sessions, sets, DEFAULT_SETTINGS, monday);
+    const settings = { ...DEFAULT_SETTINGS, coachNotes: [{ at: monday - 3 * DAY, text: 'Sick most of last week.' }] };
+    const f = fakeFetch([() => reply(200, message(JSON.stringify({ headline: 'Easy return', readiness: 'caution', summary: 'Go easy.', focus: [], suggestions: [] })))]);
+    await askBrief({ rec, sessions, sets, settings, now: monday }, deps(f.fn));
+    expect(String((f.calls[0].body.messages as Body[])[0].content)).toContain('Sick most of last week.');
+    expect(SYSTEM_PROMPT).toContain('athlete.notes');
   });
 
   it('the system prompt names every slot and variation and contains no date', () => {

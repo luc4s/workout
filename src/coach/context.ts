@@ -69,6 +69,8 @@ export interface TodaySet {
 export interface CoachContext {
   today: string;
   athlete: {
+    /** Notes the athlete wrote for the coach, newest first. */
+    notes?: { d: string; text: string }[];
     lastDeloadAt?: string;
     bodyweightKg?: number;
     pullupMax: number;
@@ -132,10 +134,26 @@ export function recentSessions(sessions: SessionRecord[], sets: SetRecord[], n: 
   });
 }
 
-function athlete(settings: Settings, sessions: SessionRecord[], now: number): CoachContext['athlete'] {
+/** Notes per call: the newest few for briefs / rest notes / reviews, more for the whole-history analysis. */
+export const NOTES_MAX = 10;
+export const NOTES_MAX_ANALYSIS = 50;
+const NOTE_CHARS = 400;
+
+/** The athlete's notes for the coach, newest first, dated and trimmed. */
+export function athleteNotes(settings: Settings, max = NOTES_MAX): { d: string; text: string }[] {
+  return [...(settings.coachNotes ?? [])]
+    .filter((n) => n.text.trim())
+    .sort((a, b) => b.at - a.at)
+    .slice(0, max)
+    .map((n) => ({ d: dayLabel(n.at), text: n.text.trim().slice(0, NOTE_CHARS) }));
+}
+
+function athlete(settings: Settings, sessions: SessionRecord[], now: number, maxNotes = NOTES_MAX): CoachContext['athlete'] {
   const done = sessions.filter((s) => s.endedAt);
   const firstAt = done.length ? Math.min(...done.map((s) => s.startedAt)) : undefined;
+  const notes = athleteNotes(settings, maxNotes);
   return {
+    ...(notes.length ? { notes } : {}),
     bodyweightKg: settings.bodyweightKg,
     pullupMax: settings.pullupMax,
     pullupStage: `${clampStage(settings.pullupStage)}: ${PULLUP_ROADMAP[clampStage(settings.pullupStage)].label}`,
@@ -409,7 +427,7 @@ export function buildAnalysisContext(input: { stats: TrainingStats; sessions: Se
   const d = (ts?: number) => (ts === undefined ? undefined : localDate(ts));
   return {
     today: dayLabel(now),
-    athlete: { ...athlete(settings, sessions, now), lastDeloadAt: d(settings.lastDeloadAt) },
+    athlete: { ...athlete(settings, sessions, now, NOTES_MAX_ANALYSIS), lastDeloadAt: d(settings.lastDeloadAt) },
     week: weekOf(sessions, now),
     recent: [],
     history: detailedSessions(sessions, sets),

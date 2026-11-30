@@ -80,6 +80,13 @@ export interface CachedBrief<T = unknown> {
   date: string;
   templateId: TemplateId;
   brief: CoachStored<T>;
+  /** `coachNotesKey` of the notes the brief was made with; a new or deleted note asks again. */
+  notesKey?: string;
+}
+
+/** Changes whenever a note is added or deleted (notes are never edited in place). */
+export function coachNotesKey(notes?: { at: number }[]): string {
+  return (notes ?? []).map((n) => n.at).join(',');
 }
 
 export function localDate(ts: number): string {
