@@ -13,7 +13,7 @@ import { weekStart } from '../../logic/schedule';
 import { localDate as localDateOf } from '../../coach/store';
 import { prepareSession } from '../../logic/session';
 import { CoachNotes } from './CoachNotes';
-import { ModelFooter, SuggestionList } from './parts';
+import { CoachThinking, ModelFooter, SuggestionList } from './parts';
 
 const READINESS = {
   go: { label: 'Ready to go', cls: 'good' },
@@ -42,6 +42,8 @@ export function CoachCard(props: { sessions: SessionRecord[]; sets: SetRecord[];
   const [brief, setBrief] = useState<CoachStored<Brief>>();
   const [briefState, setBriefState] = useState<'idle' | 'loading' | 'error'>('idle');
   const [briefError, setBriefError] = useState<string>();
+  const [briefNotesKey, setBriefNotesKey] = useState<string>();
+  const [askedAt, setAskedAt] = useState(0);
   const latest = useRef({ rec, sessions, sets, settings });
   latest.current = { rec, sessions, sets, settings };
 
@@ -60,23 +62,38 @@ export function CoachCard(props: { sessions: SessionRecord[]; sets: SetRecord[];
   const canAsk = !!cfg?.apiKey && cfg.brief;
   const notesKey = coachNotesKey(settings.coachNotes);
 
-  // Daily brief: cached per local day and recommended session; refetched on demand.
-  const fetchBrief = async (force: boolean, signal: AbortSignal) => {
-    const date = localDate(Date.now());
-    if (!force) {
-      const cached = await getCachedBrief<Brief>();
-      if (cached && cached.date === date && cached.templateId === rec.templateId && (cached.notesKey ?? '') === notesKey) {
-        if (!signal.aborted) setBrief(cached.brief);
-        return;
+  // The brief is only ever asked for with the "Ask the coach" button. On load, today's last answer
+  // (same day, same recommended session) is shown from the cache — that never calls the API.
+  useEffect(() => {
+    let live = true;
+    setBrief(undefined);
+    getCachedBrief<Brief>().then((cached) => {
+      if (live && cached && cached.date === localDate(Date.now()) && cached.templateId === rec.templateId) {
+        setBrief(cached.brief);
+        setBriefNotesKey(cached.notesKey ?? '');
       }
-    }
+    });
+    return () => {
+      live = false;
+    };
+  }, [rec.templateId]);
+
+  const briefAbort = useRef<AbortController>();
+  useEffect(() => () => briefAbort.current?.abort(), []);
+
+  const askCoach = async () => {
+    briefAbort.current?.abort();
+    const ac = new AbortController();
+    briefAbort.current = ac;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       setBriefState('error');
-      setBriefError('Offline — the brief needs a connection.');
+      setBriefError('offline — the coach needs a connection.');
       return;
     }
     setBriefState('loading');
+    setAskedAt(Date.now());
     const l = latest.current;
+    const asked = { date: localDate(Date.now()), templateId: l.rec.templateId, notesKey };
     const r = await askBrief({
       rec: l.rec,
       overview: ready,
@@ -84,30 +101,26 @@ export function CoachCard(props: { sessions: SessionRecord[]; sets: SetRecord[];
       sets: l.sets,
       settings: l.settings,
       now: Date.now(),
-      signal,
+      signal: ac.signal,
       hr: hrCtx.readiness || hrCtx.load ? { readiness: hrCtx.readiness ? { at: localDateOf(hrCtx.readiness.at), score: hrCtx.readiness.score, reason: hrCtx.readiness.reason } : undefined, load: hrCtx.load } : undefined,
     });
-    if (signal.aborted) return;
+    if (ac.signal.aborted) return;
     if (r.ok) {
       const stored = { data: r.data, model: r.model, at: r.at, fallback: r.fallback };
       setBrief(stored);
+      setBriefNotesKey(asked.notesKey);
       setBriefState('idle');
-      await setCachedBrief({ date, templateId: rec.templateId, brief: stored, notesKey });
+      await setCachedBrief({ ...asked, brief: stored });
     } else {
       setBriefState('error');
       setBriefError(r.message);
     }
   };
-  const briefAbort = useRef<AbortController>();
-  useEffect(() => {
-    if (!canAsk || !ready) return;
-    const ac = new AbortController();
+
+  const cancelAsk = () => {
     briefAbort.current?.abort();
-    briefAbort.current = ac;
-    fetchBrief(false, ac.signal);
-    return () => ac.abort();
-    // A new or deleted note is the manual trigger: the cached brief no longer matches and Claude is asked again.
-  }, [canAsk, prepKey, !!ready, notesKey]); // eslint-disable-line react-hooks/exhaustive-deps
+    setBriefState('idle');
+  };
 
   const readiness = brief?.data.readiness ?? rec.readiness;
   const suggestions = [...rec.suggestions, ...(brief?.data.suggestions ?? [])];
@@ -147,8 +160,43 @@ export function CoachCard(props: { sessions: SessionRecord[]; sets: SetRecord[];
         </Note>
       ))}
 
-      {brief ? (
-        <div className="coach-brief stack tight">
+      <CoachNotes notes={settings.coachNotes} hasKey={!!cfg?.apiKey} />
+
+      {canAsk ? (
+        <div className="coach-ask stack tight">
+          <div className="row wrap" style={{ gap: 10, alignItems: 'center' }}>
+            {briefState === 'loading' ? (
+              <>
+                <CoachThinking since={askedAt} />
+                <button type="button" className="btn small ghost" onClick={cancelAsk}>
+                  Cancel
+                </button>
+              </>
+            ) : (
+              <button type="button" className="btn primary" onClick={askCoach} disabled={!ready}>
+                {brief ? 'Ask the coach again' : 'Ask the coach'}
+              </button>
+            )}
+            {briefState === 'idle' && brief && briefNotesKey !== undefined && briefNotesKey !== notesKey && <span className="coach-src">Your notes changed since this answer.</span>}
+            {briefState === 'idle' && !brief && <span className="coach-src">Only when you tap: sends this plan, your recent sessions and your notes to Claude.</span>}
+          </div>
+          {briefState === 'error' && (
+            <Note kind="warn">
+              The coach didn&apos;t answer: {briefError}
+            </Note>
+          )}
+        </div>
+      ) : (
+        cfg &&
+        (!cfg.apiKey ? (
+          <div className="coach-src">Rule-based coach. Add an API key in Settings → Coach to ask Claude.</div>
+        ) : (
+          <div className="coach-src">Asking Claude on Today is off (Settings → Coach).</div>
+        ))
+      )}
+
+      {brief && (
+        <div className={`coach-brief stack tight${briefState === 'loading' ? ' stale' : ''}`}>
           <div className="headline">{brief.data.headline}</div>
           <div style={{ fontSize: 15 }}>{brief.data.summary}</div>
           {brief.data.focus.length > 0 && (
@@ -158,51 +206,9 @@ export function CoachCard(props: { sessions: SessionRecord[]; sets: SetRecord[];
               ))}
             </ul>
           )}
-          <ModelFooter
-            model={brief.model}
-            fallback={brief.fallback}
-            at={brief.at}
-            busy={briefState === 'loading'}
-            onRefresh={() => {
-              const ac = new AbortController();
-              briefAbort.current?.abort();
-              briefAbort.current = ac;
-              fetchBrief(true, ac.signal);
-            }}
-          />
-          {briefState === 'error' && <div className="coach-src">Refresh failed: {briefError}</div>}
+          <ModelFooter model={brief.model} fallback={brief.fallback} at={brief.at} />
         </div>
-      ) : canAsk ? (
-        <div className="coach-src">
-          {briefState === 'loading' ? 'Asking the coach…' : briefState === 'error' ? `Coach unavailable: ${briefError}` : ''}
-          {briefState === 'error' && (
-            <>
-              {' '}
-              <button
-                type="button"
-                className="btn small ghost"
-                onClick={() => {
-                  const ac = new AbortController();
-                  briefAbort.current?.abort();
-                  briefAbort.current = ac;
-                  fetchBrief(true, ac.signal);
-                }}
-              >
-                Retry
-              </button>
-            </>
-          )}
-        </div>
-      ) : (
-        cfg &&
-        !cfg.apiKey && (
-          <div className="coach-src">
-            Rule-based coach. Add an API key in Settings for a daily brief from Claude.
-          </div>
-        )
       )}
-
-      <CoachNotes notes={settings.coachNotes} hasKey={!!cfg?.apiKey} briefOn={!!cfg?.brief} asking={briefState === 'loading'} />
 
       {ready && ready.rows.length > 0 && (
         <div className="stack tight">

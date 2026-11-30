@@ -30,7 +30,7 @@ export function CoachSettingsCard() {
     <div className="card stack">
       <div className="section-title">Coach (Claude)</div>
       <div className="muted">
-        With an Anthropic API key the coach adds a daily brief, a note on every rest and a session review on top of the built-in rules. Without a key — or
+        With an Anthropic API key the coach adds a brief on Today when you tap Ask the coach, a note on every rest and a session review on top of the built-in rules. Without a key — or
         offline — the rule-based coach still works.
       </div>
       <div className="row wrap" style={{ alignItems: 'flex-end' }}>
@@ -92,7 +92,7 @@ export function CoachSettingsCard() {
         every note.
       </div>
       <div className="divider" />
-      <ToggleRow title="Daily brief on Today" description="Why this session, what to focus on, before you set it up." checked={cfg.brief} onChange={(v) => saveCoachConfig({ brief: v })} />
+      <ToggleRow title="Ask the coach on Today" description="A button on Today: why this session, what to focus on. Claude is only asked when you tap it." checked={cfg.brief} onChange={(v) => saveCoachConfig({ brief: v })} />
       <ToggleRow title="Notes during rests" description="A short note after every logged set (one API call per set)." checked={cfg.inSession} onChange={(v) => saveCoachConfig({ inSession: v })} />
       <ToggleRow title="Session review" description="A review when you finish, kept with the session." checked={cfg.review} onChange={(v) => saveCoachConfig({ review: v })} />
       <div className="divider" />

@@ -40,8 +40,8 @@ animated technique guides.
   else the one not done last time.
 - **Coach** — a rule-based coach that works offline, and optionally Claude on top (see *Coach*
   below). On *Today*: which session to do and why, the targets, weights and estimated time of that
-  session, a daily brief, and *Notes for the coach* (free text such as "sick most of last week" —
-  saving or deleting one asks for a new brief). During a session: a note on every rest (set vs target, RIR, rest taken,
+  session, and *Notes for the coach* (free text such as "sick most of last week"). Claude is only
+  asked on Today when you tap *Ask the coach* (never on load); today's last answer is kept. During a session: a note on every rest (set vs target, RIR, rest taken,
   pace, a cue for the next set) and a bad-day switch when the first sets fall short. After: a
   review (per-exercise verdicts, work / rest / transition time, volume vs last time, RIR
   calibration, PRs) with next-time suggestions. On demand, a Claude analysis of the whole history

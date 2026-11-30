@@ -6,11 +6,11 @@ const MAX_CHARS = 400;
 
 /**
  * Free-text notes for the coach ("sick most of last week"). Saved with the settings (so they are in
- * backups); Claude gets them in every call, the rule layer never reads them. Adding or deleting one
- * makes the Today brief ask Claude again (see CoachCard).
+ * backups); Claude gets them in every call, the rule layer never reads them. Saving a note never
+ * calls Claude by itself: the coach is only asked with the "Ask the coach" button (see CoachCard).
  */
-export function CoachNotes(props: { notes?: CoachNote[]; hasKey: boolean; briefOn: boolean; asking: boolean }) {
-  const { hasKey, briefOn, asking } = props;
+export function CoachNotes(props: { notes?: CoachNote[]; hasKey: boolean }) {
+  const { hasKey } = props;
   const notes = [...(props.notes ?? [])].sort((a, b) => b.at - a.at);
   const [text, setText] = useState('');
   const [saving, setSaving] = useState(false);
@@ -34,13 +34,9 @@ export function CoachNotes(props: { notes?: CoachNote[]; hasKey: boolean; briefO
     await saveSettings({ coachNotes: cur.filter((n) => n.at !== at) });
   };
 
-  const hint = !hasKey
-    ? 'Saved with your data. Only Claude reads notes (add an API key in Settings → Coach); the rule-based coach ignores them.'
-    : !briefOn
-      ? 'Claude reads them in rest notes, reviews and the analysis (the daily brief is off in Settings).'
-      : asking
-        ? 'Asking the coach…'
-        : 'Claude reads them in every brief, rest note, review and analysis. Delete a note once it no longer applies.';
+  const hint = hasKey
+    ? 'Claude reads them whenever it is asked (brief, rest notes, review, analysis). Delete a note once it no longer applies.'
+    : 'Saved with your data. Only Claude reads notes (add an API key in Settings → Coach); the rule-based coach ignores them.';
 
   return (
     <div className="coach-notes stack tight">
@@ -70,7 +66,7 @@ export function CoachNotes(props: { notes?: CoachNote[]; hasKey: boolean; briefO
       />
       <div className="row wrap" style={{ gap: 10, alignItems: 'center' }}>
         <button type="button" className="btn small primary" onClick={add} disabled={!text.trim() || saving}>
-          {hasKey && briefOn ? 'Save and ask the coach' : 'Save note'}
+          Save note
         </button>
         <span className="coach-src">{hint}</span>
       </div>
