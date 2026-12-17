@@ -177,7 +177,7 @@ export async function finalizeRowGame(sessionId: number, rowedPhases?: IntervalP
   const session = await db.sessions.get(sessionId);
   if (!session?.rowing) return;
   const input = gameInputOf(session, await getSettings(), rowedPhases);
-  const game = input ? gameSummary(scoreTimeline(input)) : undefined;
+  const game = input ? gameSummary(scoreTimeline(input), input.phases) : undefined;
   if (game) await db.sessions.update(sessionId, { rowing: { ...session.rowing, game } });
 }
 

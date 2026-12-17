@@ -144,10 +144,12 @@ How the runner holds to that, in `src/screens/runner/runner.css`:
 - The rowing screen in progress (`.row-live`) is read from the seat, 1–1.5 m away: phase name,
   a timer ring, and up to four tiles (heart rate, stroke rate, split, effort) that show the live
   reading large with the target under it, or the target itself when no strap / console is
-  connected; a proportional strip of the whole workout and the next block sit underneath. Type
+  connected; underneath, a one-line game status, the stroke-rate pacer, a proportional strip of the
+  whole workout and the next block. The interval result card covers the tiles (not the ring) for 15 s. Type
   follows the viewport height, and the ring and tile values also follow their own box (container
   units; `--len` is a value's width in em) so ranges like `2:17–2:23` shrink to fit instead of
-  clipping. At 960 × 600 the smallest number on it is ~47px and captions are 25px.
+  clipping. At 960 × 600 with both devices connected: ring 80px, readings 63px, targets and the
+  next block 25px, the game status and pacer 18–19px.
 - `@media (max-height: 760px) and (orientation: landscape)` tightens the logging panel. The
   case that needs it is the weighted split squat — two rep steppers *plus* a load stepper.
 - Portrait stacks the two columns and goes back to scrolling.
@@ -246,19 +248,42 @@ old sessions and backups still resolve; they are not offered any more.
 ### The rowing game
 
 With a strap or the console connected, every second of rowing is judged against the targets of the
-block (`src/logic/rowgame.ts`): heart rate (not during the HR lag of hard intervals), stroke rate,
-and split when a 2k pace is set. A second inside every band scores 10 points × the combo: ×2 after
-30 s on target, ×3 after 90 s, ×4 after 3 min; three seconds off target in a row break it (a shorter
-wobble does not). Each work interval (the steady blocks of the Z2 workout) earns gold / silver /
-bronze at 90 / 75 / 50 % on target. The score tile races a ghost — your last session of the same
-workout — in metres when both had the console, else in points. Short sound cues (Web Audio, no
-files): 3-2-1 before a block ends, a tone on the new block, a chime on each combo level and medal,
-one low tone when the combo breaks (at most every 15 s); the speaker button mutes them. The summary
-shows score, medals, the result against the ghost, new personal bests and badges; Progress shows
-the weekly streak, totals, bests per workout and the badge grid. The score is computed from the
-recordings, so it survives a reload, and frozen into `SessionRecord.rowing.game` at finish so later
-changes to the 2k pace or max HR do not rewrite old scores. It rewards staying in the bands, not
-going harder.
+block (`src/logic/rowgame.ts`, rules v2):
+
+- **What is judged** — heart rate (not during the HR lag of hard intervals, nor in blocks without an
+  HR target), stroke rate and split (only when a 2k pace is set). Stroke rate is a 6 s rolling mean
+  with ±1 spm of slack, split a 10 s rolling mean with ±2 s of slack, and neither is judged in the
+  first 10 s of a block (settling in after a change of pace).
+- **Points** — each judged second earns 10 × the share of its targets that are on × the combo, so
+  two targets out of three still score.
+- **Combo** — builds only on seconds with *every* target on: ×2 after 30 s, ×3 after 90 s, ×4 after
+  3 min. Three seconds in a row with any target off reset it to ×1 (a shorter wobble does not).
+- **Medals** — each work interval (the steady blocks of the Z2 workout) earns gold / silver /
+  bronze at 90 / 75 / 50 % on target (credited seconds ÷ judged seconds, shown rounded down), and no
+  medal when less than half of it could be judged.
+
+The screen explains itself: under the tiles a one-line status says what is off and by how much
+(*Split 9 s too slow (2:32 vs 2:17–2:23) — combo lost in 2 s*) or what the next combo level needs;
+for 15 s after an interval a result card shows its medal, the % on target per metric, what cost the
+most time and how far the next medal was; **?** opens the rules. The summary repeats the per-interval
+breakdown (`RowGame.blocks`). Games stored under the first rules (`v: 1`, all three targets at once
+on raw readings) keep their score; personal bests only compare games of the same rules version, and
+a v1 session used as the ghost is rescored from its recordings.
+
+The score tile races a ghost — your last session of the same workout — in metres when both had the
+console, else in points. Short sound cues (Web Audio, no files): 3-2-1 before a block ends, a tone
+on the new block, a chime on each combo level and medal, one low tone when the combo breaks (at most
+every 15 s); the speaker button mutes them. The summary shows score, medals, the result against the
+ghost, new personal bests and badges; Progress shows the weekly streak, totals, bests per workout and
+the badge grid. The score is computed from the recordings, so it survives a reload, and frozen into
+`SessionRecord.rowing.game` at finish so later changes to the 2k pace or max HR do not rewrite old
+scores. It rewards staying in the bands, not going harder.
+
+**Pacer** — blocks with a stroke-rate target show a metronome bar: a marker slides from *catch* to
+*finish* (the drive, about a third of the stroke, coloured) and back, at the middle of the band
+(22–24 spm → 23), anchored to the start of the block, with your live rate next to it. **♪** adds a
+short click at each catch (`Settings.rowingPacerBeat`, off by default; it plays once a tap has
+unlocked sound). Follow it with your hands: catch when the marker reaches the left end.
 
 References: Helgerud et al. 2007 (4 × 4 at 90–95 % HRmax for VO2max), Seiler et al. 2013
 (4 × 8 ≥ 4 × 4 in recreational athletes).

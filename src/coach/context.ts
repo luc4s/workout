@@ -6,7 +6,7 @@
 import { getTemplate, getVariant, PRESCRIPTIONS, PULLUP_ROADMAP, targetMinOf, templateOfKey } from '../data/program';
 import { isWorkPhase, phaseRowerReport } from '../logic/rowing';
 import type { TemplateId } from '../data/types';
-import type { HrSummary, RowerSummary, SessionRecord, SetRecord, Settings } from '../db/db';
+import type { BlockResult, HrSummary, RowerSummary, SessionRecord, SetRecord, Settings } from '../db/db';
 import { restTakenBefore, type SessionOverview, type SessionRecommendation, type SessionReview, type SetFeedback, type TrainingStats } from '../logic/coach';
 import { clampStage, weeksSince } from '../logic/progression';
 import { sessionElapsedMs, type RunnerState } from '../logic/runner';
@@ -358,7 +358,7 @@ export interface DetailedSession {
   /** Rowing-machine recording: summary and per-phase means (label, spm, pace s/500 m, watts). */
   rower?: RowerBrief & { phases?: { p: string; spm?: number; pace?: number; w?: number }[] };
   /** Rowing game: score, % of judged time on target, best combo multiplier, medals per interval. */
-  game?: { score: number; onPct: number; maxX: number; medals: (string | null)[] };
+  game?: { score: number; onPct: number; maxX: number; medals: (string | null)[]; blocks?: BlockResult[] };
   sets: DetailedSet[];
 }
 
@@ -414,7 +414,7 @@ export function detailedSessions(sessions: SessionRecord[], sets: SetRecord[], c
       out.rower = { ...rb, ...(report.length ? { phases: report.map((p) => ({ p: p.label, spm: p.spm, pace: p.paceSec, w: p.watts })) } : {}) };
     }
     const g = s.rowing?.game;
-    if (g) out.game = { score: g.score, onPct: Math.round((g.onSec / g.judgedSec) * 100), maxX: g.maxMultiplier, medals: g.medals };
+    if (g) out.game = { score: g.score, onPct: Math.round((g.onSec / g.judgedSec) * 100), maxX: g.maxMultiplier, medals: g.medals, ...(g.blocks ? { blocks: g.blocks } : {}) };
     if (s.coach?.targets && Object.keys(s.coach.targets).length) out.targets = s.coach.targets;
     if (review?.headline) out.review = { headline: review.headline, concerns: review.concerns?.slice(0, 3) };
     return out;

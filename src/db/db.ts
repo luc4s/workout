@@ -61,9 +61,10 @@ export type Medal = 'gold' | 'silver' | 'bronze';
  * to the 2k pace or max HR do not move past scores.
  */
 export interface RowGame {
-  v: 1;
+  /** Rules version: 1 = a second counted only with every target on (raw readings); 2 = partial credit, smoothed readings. */
+  v: 1 | 2;
   score: number;
-  /** Seconds on target, and seconds where at least one metric could be judged. */
+  /** Seconds on target (v2: credited seconds — a second with 2 of 3 targets on counts 2/3), and seconds where at least one target could be judged. */
   onSec: number;
   judgedSec: number;
   maxMultiplier: number;
@@ -73,6 +74,18 @@ export interface RowGame {
   curve: number[];
   /** Metres rowed every 10 s, when a console was connected. */
   distCurve?: number[];
+  /** v2: per medal block, the on-target share per target and the main reason for lost time. */
+  blocks?: BlockResult[];
+}
+
+/** One medal block of a rowing game: % on target overall and per target, and where the time was lost. */
+export interface BlockResult {
+  pct: number;
+  hr?: number;
+  spm?: number;
+  pace?: number;
+  worst?: 'hr-low' | 'hr-high' | 'spm-low' | 'spm-high' | 'pace-slow' | 'pace-fast';
+  worstSec?: number;
 }
 
 /** Per-session rower summary, computed when the session ends (src/logic/rowing.ts). */
@@ -206,6 +219,8 @@ export interface Settings {
   rowerAutoStart?: boolean;
   /** Sound cues on the rowing screen (default on). */
   rowingSound?: boolean;
+  /** Click at every catch of the stroke-rate pacer (default off). */
+  rowingPacerBeat?: boolean;
   /** Go full screen when a session starts (default on). */
   sessionFullscreen?: boolean;
   /** Free-text notes for the coach ("sick last week"), oldest first; Claude reads them, the rules do not. */

@@ -6,13 +6,14 @@ import { formatClock } from '../../hooks/useNow';
 import { intervalPosition, stepElapsedMs, type RunnerAction, type RunnerState } from '../../logic/runner';
 import type { IntervalStep } from '../../logic/steps';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { db, DEFAULT_SETTINGS, type SessionRecord, type Settings } from '../../db/db';
+import { db, DEFAULT_SETTINGS, type Medal, type SessionRecord, type Settings } from '../../db/db';
 import { useStrap } from '../../hr/useHeartRate';
-import { fmtPace, hrTargetText, hrVerdict, isWorkPhase, paceVerdict, phaseTargets, spanText, spmVerdict } from '../../logic/rowing';
+import { fmtPace, hrTargetText, hrVerdict, isWorkPhase, pacerSpm, paceVerdict, phaseTargets, smoothedRower, spanText, spmVerdict } from '../../logic/rowing';
 import { useRower } from '../../rower/useRower';
 import { rowingClock, useRowGame, type RowGameView } from './useRowGame';
 import { sound } from '../../audio/cues';
-import { medalPhases, nextMultiplierAt } from '../../logic/rowgame';
+import { blockResult, GAME_RULES, medalPhases, medalAbove, METRIC_LABEL, nextMultiplierAt, OFF_REASON_TEXT, statusLine, type GameState } from '../../logic/rowgame';
+import { Pacer } from './Pacer';
 import { saveSettings } from '../../db/db';
 import { rowerRecorder } from '../../rower/recorder';
 import { rowerSummary } from '../../logic/rowing';
@@ -54,9 +55,15 @@ export function IntervalView(props: {
   const verdict = bpm === undefined ? undefined : hrVerdict(bpm, targets.hrBpm, phaseElapsed, targets.lagSec);
   const lagging = targets.lagSec !== undefined && phaseElapsed < targets.lagSec;
   const rowerState = useRower();
-  const live = rowerState.status === 'on' ? rowerState.last : undefined;
+  const rawLive = rowerState.status === 'on' ? rowerState.last : undefined;
+  // Stroke rate and split as the game judges them: averaged over the last seconds of the recording.
+  const recording = rawLive ? rowerRecorder.snapshot() : undefined;
+  const smooth = recording ? smoothedRower(recording, now) : undefined;
+  const live = rawLive ? { ...rawLive, spm: smooth?.spm ?? rawLive.spm, paceSec: smooth?.paceSec ?? rawLive.paceSec } : undefined;
   const liveSpm = live?.spm !== undefined ? spmVerdict(live.spm, phase) : undefined;
   const livePace = live?.paceSec !== undefined ? paceVerdict(live.paceSec, phase, settings) : undefined;
+  const [rulesOpen, setRulesOpen] = useState(false);
+  const [closedResult, setClosedResult] = useState(-1);
 
   const rowGame = useRowGame(state, step, now, settings, started && !pos.finished);
   const startRowing = () => {
@@ -122,8 +129,15 @@ export function IntervalView(props: {
           <button className="btn primary huge block" onClick={startRowing}>
             <IconPlay width={28} height={28} /> Start rowing
           </button>
+          <div className="muted" style={{ fontSize: 15 }}>
+            With the strap / console: points for every second on target, a combo, a medal per interval.{' '}
+            <button type="button" className="btn small ghost" onClick={() => setRulesOpen(true)}>
+              How scoring works
+            </button>
+          </div>
         </section>
         <PhaseList step={step} current={-1} />
+        {rulesOpen && <RulesOverlay onClose={() => setRulesOpen(false)} />}
       </div>
     );
   }
@@ -174,6 +188,12 @@ export function IntervalView(props: {
   const playing = !!rowGame && (bpm !== undefined || !!live || rowGame.game.judgedSec > 0);
   const tiles = metricTiles({ targets, bpm, verdict, lagging, live, liveSpm, livePace, game: playing ? rowGame : undefined });
   const soundOn = settings.rowingSound !== false;
+  const phaseElapsedSec = phase.durationSec - pos.phaseRemainingSec;
+  const status = playing ? statusLine(rowGame!.game) : undefined;
+  // The phase's hint first, then what the score is doing.
+  const showHint = !!targets.hint && (!status || phaseElapsedSec < 8);
+  const pace = pacerSpm(phase);
+  const result = playing ? lastResult(rowGame!.game, step, pos.phaseIndex, phaseElapsedSec) : undefined;
   const extras = live ? [live.watts !== undefined ? `${live.watts} W` : '', live.distanceM !== undefined ? `${live.distanceM.toLocaleString()} m` : ''].filter(Boolean) : [];
   return (
     <div
@@ -201,6 +221,11 @@ export function IntervalView(props: {
             <b>{formatClock(Math.ceil(pos.totalRemainingSec))}</b> left{extras.length ? ` · ${extras.join(' · ')}` : ''}
           </div>
         </div>
+        {playing && (
+          <button type="button" className="row-sound" onClick={() => setRulesOpen(true)} aria-label="How the score works">
+            ?
+          </button>
+        )}
         {sound.supported && (
           <button
             type="button"
@@ -221,6 +246,7 @@ export function IntervalView(props: {
       </header>
 
       <div className="row-main">
+        {result && result.phaseIndex !== closedResult && <ResultCard r={result} onClose={() => setClosedResult(result.phaseIndex)} />}
         <div className="row-ring">
           <TimerRing progress={1 - pos.phaseRemainingSec / phase.durationSec} color={COLOR[phase.intensity]} size={420} stroke={28}>
             <div>
@@ -237,7 +263,24 @@ export function IntervalView(props: {
       </div>
 
       <footer className="row-foot">
-        {targets.hint && <div className="row-hint">{targets.hint}</div>}
+        {showHint ? (
+          <div className="row-hint">{targets.hint}</div>
+        ) : (
+          status && <div className={`row-hint row-status ${status.tone}`}>{status.text}</div>
+        )}
+        {pace !== undefined && (
+          <Pacer
+            spm={pace}
+            anchorMs={now - phaseElapsedSec * 1000}
+            running={state.pausedAt === undefined}
+            beat={settings.rowingPacerBeat === true}
+            onToggleBeat={() => {
+              sound.unlock();
+              saveSettings({ rowingPacerBeat: settings.rowingPacerBeat !== true });
+            }}
+            liveSpm={live?.spm}
+          />
+        )}
         <Timeline step={step} current={pos.phaseIndex} progress={1 - pos.phaseRemainingSec / phase.durationSec} medals={playing ? rowGame!.game.medals : []} />
         <div className={`row-next${soon ? ' soon' : ''}`}>
           {next ? (
@@ -251,7 +294,76 @@ export function IntervalView(props: {
           )}
         </div>
       </footer>
+      {rulesOpen && <RulesOverlay onClose={() => setRulesOpen(false)} />}
     </div>
+  );
+}
+
+/** "How scoring works": the rules, from the same text as the summary card. */
+function RulesOverlay({ onClose }: { onClose: () => void }) {
+  return (
+    <div className="row-overlay" role="dialog" aria-label="How scoring works" onClick={onClose}>
+      <div className="row-overlay-card stack" onClick={(e) => e.stopPropagation()}>
+        <h2>How scoring works</h2>
+        <ul className="bullets" style={{ fontSize: 16 }}>
+          {GAME_RULES.map((r) => (
+            <li key={r}>{r}</li>
+          ))}
+        </ul>
+        <button type="button" className="btn primary block" onClick={onClose}>
+          Got it
+        </button>
+      </div>
+    </div>
+  );
+}
+
+interface ResultView {
+  phaseIndex: number;
+  label: string;
+  medal: Medal | null;
+  r: ReturnType<typeof blockResult>;
+  enough: boolean;
+}
+
+/** The result of the medal block that just ended, shown for the first 15 s of the next one. */
+function lastResult(game: GameState, step: IntervalStep, phaseIndex: number, phaseElapsedSec: number): ResultView | undefined {
+  const prev = phaseIndex - 1;
+  if (prev < 0 || phaseElapsedSec >= 15) return undefined;
+  const k = medalPhases(step.phases).indexOf(prev);
+  if (k < 0 || k >= game.medals.length) return undefined;
+  const ph = game.phases[prev];
+  return { phaseIndex: prev, label: step.phases[prev].label, medal: game.medals[k], r: blockResult(ph), enough: ph.judgedSec >= step.phases[prev].durationSec * 0.5 };
+}
+
+const MEDAL_NAME = { gold: 'Gold', silver: 'Silver', bronze: 'Bronze' } as const;
+
+function ResultCard({ r: v, onClose }: { r: ResultView; onClose: () => void }) {
+  const { r } = v;
+  const per = (['hr', 'spm', 'pace'] as const).filter((k) => r[k] !== undefined).map((k) => `${METRIC_LABEL[k]} ${r[k]} %`);
+  const up = medalAbove(v.medal);
+  return (
+    <button type="button" className={`row-result ${v.medal ?? 'none'}`} onClick={onClose}>
+      <div className="row-result-title">
+        {v.label} — {v.medal ? MEDAL_NAME[v.medal] : 'no medal'}
+      </div>
+      {v.enough ? (
+        <>
+          <div className="row-result-big num">{r.pct} % on target</div>
+          {per.length > 1 && <div className="num">{per.join(' · ')}</div>}
+          {r.worst && r.worstSec ? (
+            <div>
+              Most time lost: {OFF_REASON_TEXT[r.worst]} ({formatClock(r.worstSec)})
+            </div>
+          ) : null}
+          <div className="faint">
+            {up ? `${Math.max(1, Math.round(up.at * 100) - r.pct)} % more for ${MEDAL_NAME[up.medal].toLowerCase()}` : 'Top medal'} · medals at 50 / 75 / 90 %
+          </div>
+        </>
+      ) : (
+        <div>Not enough readings to judge this interval (less than half of it).</div>
+      )}
+    </button>
   );
 }
 

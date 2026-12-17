@@ -6,7 +6,8 @@
 import type { Medal } from '../db/db';
 import { COMBO_GRACE_SEC } from '../logic/rowgame';
 
-export type Cue = 'tick' | 'go' | 'levelup' | 'drift' | Medal;
+/** `beat` is the pacer's click at every catch (played by the pacer, not by `cuesBetween`). */
+export type Cue = 'tick' | 'go' | 'levelup' | 'drift' | 'beat' | Medal;
 
 export interface CueSnapshot {
   phaseIndex: number;
@@ -49,6 +50,7 @@ const NOTES: Record<Cue, [number, number][]> = {
     [990, 200],
   ],
   drift: [[300, 320]],
+  beat: [[1600, 45]],
   bronze: [[784, 220]],
   silver: [
     [784, 160],
@@ -96,7 +98,7 @@ class Sound {
       osc.frequency.value = freq;
       // Short attack / release so the tones do not click; loud enough over a flywheel.
       gain.gain.setValueAtTime(0.0001, t);
-      gain.gain.exponentialRampToValueAtTime(0.6, t + 0.015);
+      gain.gain.exponentialRampToValueAtTime(cue === 'beat' ? 0.35 : 0.6, t + 0.008);
       gain.gain.exponentialRampToValueAtTime(0.0001, t + ms / 1000);
       osc.connect(gain).connect(ctx.destination);
       osc.start(t);
