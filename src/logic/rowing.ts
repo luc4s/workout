@@ -192,18 +192,62 @@ export function rowedMetres(distanceM: number[]): number {
 
 export type RangeVerdict = 'on' | 'low' | 'high';
 
-/** Stroke rate against the phase's span (undefined when the phase has none). */
-export function spmVerdict(spm: number, phase: Pick<IntervalPhase, 'spm'>): RangeVerdict | undefined {
+/** Slack around the stroke-rate band (spm): consoles report in 0.5 steps and no stroke lands exactly on 20. */
+export const SPM_MARGIN = 1;
+/** Slack around the split band (s / 500 m). */
+export const PACE_MARGIN = 2;
+/** Stroke rate and split are judged as their mean over the last seconds: a split jumps from stroke to stroke. */
+export const SPM_SMOOTH_SEC = 6;
+export const PACE_SMOOTH_SEC = 10;
+
+/** The phase's stroke-rate band [low, high], without the margin. */
+export function spmBand(phase: Pick<IntervalPhase, 'spm'>): [number, number] | undefined {
   if (phase.spm === undefined) return undefined;
-  const [lo, hi] = typeof phase.spm === 'number' ? [phase.spm, phase.spm] : phase.spm;
-  return spm < lo - 0.5 ? 'low' : spm > hi + 0.5 ? 'high' : 'on';
+  return typeof phase.spm === 'number' ? [phase.spm, phase.spm] : [phase.spm[0], phase.spm[1]];
 }
 
-/** Pace against the phase's split band (needs the 2k pace); "low" = slower than the band, "high" = faster. */
-export function paceVerdict(paceSec: number, phase: Pick<IntervalPhase, 'paceOffset2k'>, settings: Pick<Settings, 'pace2kSec'>): RangeVerdict | undefined {
+/** The phase's split band [fastest, slowest] in s / 500 m (needs the 2k pace), without the margin. */
+export function paceBand(phase: Pick<IntervalPhase, 'paceOffset2k'>, settings: Pick<Settings, 'pace2kSec'>): [number, number] | undefined {
   if (!phase.paceOffset2k || !settings.pace2kSec) return undefined;
-  const [lo, hi] = phase.paceOffset2k;
-  return paceSec > settings.pace2kSec + hi + 1 ? 'low' : paceSec < settings.pace2kSec + lo - 1 ? 'high' : 'on';
+  return [settings.pace2kSec + phase.paceOffset2k[0], settings.pace2kSec + phase.paceOffset2k[1]];
+}
+
+/** Stroke rate against the phase's span ± SPM_MARGIN (undefined when the phase has none). */
+export function spmVerdict(spm: number, phase: Pick<IntervalPhase, 'spm'>): RangeVerdict | undefined {
+  const band = spmBand(phase);
+  if (!band) return undefined;
+  return spm < band[0] - SPM_MARGIN ? 'low' : spm > band[1] + SPM_MARGIN ? 'high' : 'on';
+}
+
+/** Pace against the phase's split band ± PACE_MARGIN (needs the 2k pace); "low" = slower than the band, "high" = faster. */
+export function paceVerdict(paceSec: number, phase: Pick<IntervalPhase, 'paceOffset2k'>, settings: Pick<Settings, 'pace2kSec'>): RangeVerdict | undefined {
+  const band = paceBand(phase, settings);
+  if (!band) return undefined;
+  return paceSec > band[1] + PACE_MARGIN ? 'low' : paceSec < band[0] - PACE_MARGIN ? 'high' : 'on';
+}
+
+/** Mean of the valid samples in the `windowSec` seconds ending at index `i` (undefined when none). */
+export function rollingMean(xs: number[], i: number, windowSec: number, valid: (v: number) => boolean): number | undefined {
+  let sum = 0;
+  let n = 0;
+  for (let k = Math.max(0, i - windowSec + 1); k <= i && k < xs.length; k++) {
+    const v = xs[k];
+    if (v !== undefined && valid(v)) {
+      sum += v;
+      n++;
+    }
+  }
+  return n ? sum / n : undefined;
+}
+
+export const validSpm = (v: number) => v >= 0;
+export const validPace = (v: number) => v > 0;
+
+/** Smoothed stroke rate and split of a recording at wall-clock `at` — what the game judges and the tiles show. */
+export function smoothedRower(rec: Pick<SessionRower, 'startedAt' | 'spm' | 'paceSec'>, at: number): { spm?: number; paceSec?: number } {
+  const i = Math.floor((at - rec.startedAt) / 1000);
+  if (i < 0) return {};
+  return { spm: rollingMean(rec.spm, i, SPM_SMOOTH_SEC, validSpm), paceSec: rollingMean(rec.paceSec, i, PACE_SMOOTH_SEC, validPace) };
 }
 
 export interface PhaseRower {
@@ -254,4 +298,33 @@ export function splitConsistency(work: PhaseRower[]): { firstSec: number; lastSe
   const lastSec = withPace[withPace.length - 1].paceSec!;
   const deltaSec = lastSec - firstSec;
   return { firstSec, lastSec, deltaSec, verdict: deltaSec > 3 ? 'faded' : deltaSec < -3 ? 'negative' : 'even' };
+}
+
+/* ---------- stroke-rate pacer ---------- */
+
+/** The stroke rate the pacer beats for a phase: the middle of its band, to the half stroke (undefined without one). */
+export function pacerSpm(phase: Pick<IntervalPhase, 'spm'>): number | undefined {
+  const band = spmBand(phase);
+  if (!band) return undefined;
+  return Math.round(band[0] + band[1]) / 2;
+}
+
+/** One stroke at `spm`: the drive takes about a third of it (0.7–1.0 s), the recovery the rest. */
+export function strokeTiming(spm: number): { periodMs: number; driveMs: number } {
+  const periodMs = 60_000 / spm;
+  return { periodMs, driveMs: Math.min(1000, Math.max(700, periodMs / 3)) };
+}
+
+/**
+ * Where the pacer is `tMs` after a catch: `x` 0 at the catch, 1 at the finish (eased both ways),
+ * whether it is in the drive, and the stroke number (a new one starts at every catch).
+ */
+export function pacerPosition(tMs: number, spm: number): { x: number; drive: boolean; stroke: number } {
+  const { periodMs, driveMs } = strokeTiming(spm);
+  const t = Math.max(0, tMs);
+  const stroke = Math.floor(t / periodMs);
+  const inStroke = t - stroke * periodMs;
+  const ease = (u: number) => (1 - Math.cos(Math.PI * Math.min(1, Math.max(0, u)))) / 2;
+  if (inStroke < driveMs) return { x: ease(inStroke / driveMs), drive: true, stroke };
+  return { x: 1 - ease((inStroke - driveMs) / (periodMs - driveMs)), drive: false, stroke };
 }

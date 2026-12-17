@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { getTemplate, getVariant } from '../data/program';
 import type { SessionRecord } from '../db/db';
-import { fmtPace, hrTargetBpm, hrTargetText, hrVerdict, paceVerdict, parsePace, phaseHrReport, phaseRowerReport, phaseTargets, rowedMetres, rowerSummary, spanText, splitConsistency, spmVerdict, wallClock } from './rowing';
+import { pacerPosition, pacerSpm, strokeTiming, fmtPace, hrTargetBpm, hrTargetText, hrVerdict, paceVerdict, parsePace, phaseHrReport, phaseRowerReport, phaseTargets, rowedMetres, rowerSummary, spanText, splitConsistency, spmVerdict, wallClock } from './rowing';
 
 describe('rowing targets', () => {
   it('formats spans and paces', () => {
@@ -157,5 +157,21 @@ describe('rowing targets', () => {
     expect(report[1].mean).toBe(150);
     // Without the pause record the tempo block would be read 2 min early (mostly warm-up).
     expect(phaseHrReport({ ...session, rowing: { phaseStartedAt: t0 } }, block.phases, { hrMax: 180 })[1].mean).toBeLessThan(140);
+  });
+});
+
+describe('stroke-rate pacer', () => {
+  it('beats the middle of the band with a short drive and a long recovery', () => {
+    expect(pacerSpm({ spm: [18, 20] })).toBe(19);
+    expect(pacerSpm({ spm: [26, 27] })).toBe(26.5);
+    expect(pacerSpm({ spm: 20 })).toBe(20);
+    expect(pacerSpm({})).toBeUndefined();
+    expect(strokeTiming(20)).toEqual({ periodMs: 3000, driveMs: 1000 });
+    expect(strokeTiming(28).driveMs).toBeCloseTo(714, 0);
+    expect(pacerPosition(0, 20)).toEqual({ x: 0, drive: true, stroke: 0 });
+    expect(pacerPosition(500, 20).x).toBeCloseTo(0.5);
+    expect(pacerPosition(1000, 20)).toEqual({ x: 1, drive: false, stroke: 0 });
+    expect(pacerPosition(2000, 20).x).toBeCloseTo(0.5);
+    expect(pacerPosition(3000, 20)).toEqual({ x: 0, drive: true, stroke: 1 });
   });
 });

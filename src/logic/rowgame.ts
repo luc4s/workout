@@ -6,16 +6,33 @@
  */
 import { getTemplate, getVariant } from '../data/program';
 import type { IntervalPhase } from '../data/types';
-import type { Medal, RowGame, SessionRecord, Settings } from '../db/db';
-import { hrVerdict, isWorkPhase, parsePace, phaseRowerReport, phaseTargets, splitConsistency, wallClock } from './rowing';
+import type { BlockResult, Medal, RowGame, SessionRecord, Settings } from '../db/db';
+import { hrVerdict, isWorkPhase, paceBand, paceVerdict, parsePace, phaseRowerReport, phaseTargets, smoothedRower, splitConsistency, spmBand, spmVerdict, wallClock } from './rowing';
 import { weekStart } from './schedule';
 
 export type SecState = 'on' | 'off' | 'none';
+export type MetricKey = 'hr' | 'spm' | 'pace';
 
 /** Off-target seconds in a row that break the combo (a short wobble does not). */
 export const COMBO_GRACE_SEC = 3;
 export const POINTS_PER_SEC = 10;
 const CURVE_STEP_SEC = 10;
+/** Stroke rate and split are not checked in the first seconds of a block, while you change pace. */
+export const SETTLE_SEC = 10;
+/** Version of the rules in `scoreTimeline` (stored with the game; 1 = all-or-nothing seconds, raw readings). */
+export const GAME_VERSION = 2;
+
+/** The rules as shown to the athlete (pre-start box, the ? overlay, the summary card). */
+export const GAME_RULES = [
+  'Every second, each target with a reading is checked: heart rate (strap), stroke rate and split (console; the split needs your 2k pace). Stroke rate is averaged over 6 s and split over 10 s, with ±1 spm and ±2 s of slack.',
+  'Points: 10 a second × the share of targets on (2 of 3 on = 7 points) × the combo.',
+  'Combo: every target on for 30 s in a row = ×2, 90 s = ×3, 3 min = ×4. Three seconds with any target off reset it to ×1.',
+  'Not checked: stroke rate and split in the first 10 s of each block (you are changing pace); heart rate in the first 1:30 of a hard interval (it is still rising) and in blocks without an HR target.',
+  'Medal per work interval (steady blocks in the Z2 workout) from its average on-target share: gold ≥ 90 %, silver ≥ 75 %, bronze ≥ 50 %. None when less than half the interval could be checked.',
+  'Ghost: your last session of the same workout — metres ahead / behind with the console, else points.',
+];
+
+export const METRIC_LABEL: Record<MetricKey, string> = { hr: 'Heart rate', spm: 'Stroke rate', pace: 'Split' };
 
 /** Combo multiplier from consecutive seconds on target. */
 export function multiplierOf(comboSec: number): number {
@@ -31,6 +48,11 @@ export function medalOf(onSec: number, judgedSec: number, durationSec: number): 
   if (judgedSec < durationSec * 0.5 || judgedSec === 0) return null;
   const share = onSec / judgedSec;
   return share >= 0.9 ? 'gold' : share >= 0.75 ? 'silver' : share >= 0.5 ? 'bronze' : null;
+}
+
+/** The next medal up from the one won (null: none), for "x % more for silver". */
+export function medalAbove(medal: Medal | null): { medal: Medal; at: number } | undefined {
+  return medal === null ? { medal: 'bronze', at: 0.5 } : medal === 'bronze' ? { medal: 'silver', at: 0.75 } : medal === 'silver' ? { medal: 'gold', at: 0.9 } : undefined;
 }
 
 /** Blocks that earn medals: the work intervals, or the steady blocks of a workout without any. */
@@ -52,24 +74,44 @@ export interface GameInput {
   untilSec?: number;
 }
 
+/** One target in one second: the (smoothed) reading, its band and the verdict ("lag": HR still rising, not judged). */
+export interface MetricNow {
+  key: MetricKey;
+  value: number;
+  lo?: number;
+  hi?: number;
+  verdict: 'on' | 'low' | 'high' | 'lag';
+}
+
+export interface MetricTally {
+  on: number;
+  judged: number;
+  low: number;
+  high: number;
+}
+
 export interface PhaseGame {
   score: number;
+  /** Credited seconds: each judged second counts the share of its targets that were on. */
   onSec: number;
   judgedSec: number;
+  metrics: Partial<Record<MetricKey, MetricTally>>;
 }
 
 export interface GameState {
   elapsedSec: number;
   score: number;
-  /** Consecutive seconds on target (grace seconds included). */
+  /** Consecutive seconds with every target on (grace seconds included). */
   combo: number;
   multiplier: number;
   maxMultiplier: number;
   onSec: number;
   judgedSec: number;
-  /** State of the last scored second, and how many off seconds in a row led to it. */
+  /** State of the last scored second, and how many seconds in a row had a target off. */
   last: SecState;
   offRun: number;
+  /** The targets of the last scored second, with their readings. */
+  now: MetricNow[];
   phases: PhaseGame[];
   /** Medals of the medal-eligible blocks finished so far, in order. */
   medals: (Medal | null)[];
@@ -96,7 +138,8 @@ export function scoreTimeline(input: GameInput): GameState {
     judgedSec: 0,
     last: 'none',
     offRun: 0,
-    phases: phases.map(() => ({ score: 0, onSec: 0, judgedSec: 0 })),
+    now: [],
+    phases: phases.map(() => ({ score: 0, onSec: 0, judgedSec: 0, metrics: {} })),
     medals: [],
     curve: [],
     ...(rower ? { distCurve: [], metres: 0 } : {}),
@@ -114,56 +157,59 @@ export function scoreTimeline(input: GameInput): GameState {
     const t = targets[phase];
     const inPhase = s - phaseStart;
     const at = wall(s);
-    const verdicts: ('on' | 'off')[] = [];
+    const now: MetricNow[] = [];
     if (hr && t.hasHr) {
       const bpm = hr.bpm[Math.floor((at - hr.startedAt) / 1000)];
-      if (bpm !== undefined && bpm > 0) {
-        const v = hrVerdict(bpm, t.hrBpm, inPhase, t.lagSec);
-        if (v !== 'lag') verdicts.push(v === 'on' ? 'on' : 'off');
-      }
+      if (bpm !== undefined && bpm > 0) now.push({ key: 'hr', value: bpm, lo: t.hrBpm.min, hi: t.hrBpm.max, verdict: hrVerdict(bpm, t.hrBpm, inPhase, t.lagSec) });
     }
     if (rower) {
       const i = Math.floor((at - rower.startedAt) / 1000);
-      const spm = rower.spm[i];
-      if (p.spm !== undefined && spm !== undefined && spm >= 0) {
-        const [lo, hi] = typeof p.spm === 'number' ? [p.spm, p.spm] : p.spm;
-        verdicts.push(spm >= lo - 0.5 && spm <= hi + 0.5 ? 'on' : 'off');
-      }
-      const pace = rower.paceSec[i];
-      if (p.paceOffset2k && settings.pace2kSec && pace !== undefined && pace > 0) {
-        const [lo, hi] = p.paceOffset2k;
-        verdicts.push(pace <= settings.pace2kSec + hi + 1 && pace >= settings.pace2kSec + lo - 1 ? 'on' : 'off');
-      }
+      const sm = smoothedRower(rower, at);
+      const sb = spmBand(p);
+      if (sb && sm.spm !== undefined) now.push({ key: 'spm', value: sm.spm, lo: sb[0], hi: sb[1], verdict: inPhase < SETTLE_SEC ? 'lag' : spmVerdict(sm.spm, p)! });
+      const pb = paceBand(p, settings);
+      if (pb && sm.paceSec !== undefined) now.push({ key: 'pace', value: sm.paceSec, lo: pb[0], hi: pb[1], verdict: inPhase < SETTLE_SEC ? 'lag' : paceVerdict(sm.paceSec, p, settings)! });
       const d = rower.distanceM[i];
       if (d !== undefined && d >= 0) {
         if (prevDist !== undefined && d > prevDist) st.metres! += d - prevDist;
         prevDist = d;
       }
     }
-    const state: SecState = verdicts.length === 0 ? 'none' : verdicts.every((v) => v === 'on') ? 'on' : 'off';
     const ph = st.phases[phase];
+    const judged = now.filter((m) => m.verdict !== 'lag');
+    for (const m of judged) {
+      const tally = (ph.metrics[m.key] ??= { on: 0, judged: 0, low: 0, high: 0 });
+      tally.judged++;
+      if (m.verdict === 'on') tally.on++;
+      else if (m.verdict === 'low') tally.low++;
+      else tally.high++;
+    }
+    const onCount = judged.filter((m) => m.verdict === 'on').length;
+    const state: SecState = judged.length === 0 ? 'none' : onCount === judged.length ? 'on' : 'off';
     if (state === 'on') {
       st.combo++;
       st.offRun = 0;
       st.multiplier = multiplierOf(st.combo);
       st.maxMultiplier = Math.max(st.maxMultiplier, st.multiplier);
-      const pts = POINTS_PER_SEC * st.multiplier;
-      st.score += pts;
-      ph.score += pts;
-      ph.onSec++;
-      ph.judgedSec++;
-      st.onSec++;
-      st.judgedSec++;
     } else if (state === 'off') {
       st.offRun++;
-      ph.judgedSec++;
-      st.judgedSec++;
       if (st.offRun >= COMBO_GRACE_SEC) {
         st.combo = 0;
         st.multiplier = 1;
       }
     }
+    if (state !== 'none') {
+      const credit = onCount / judged.length;
+      const pts = Math.round(POINTS_PER_SEC * credit) * st.multiplier;
+      st.score += pts;
+      ph.score += pts;
+      ph.onSec += credit;
+      ph.judgedSec++;
+      st.onSec += credit;
+      st.judgedSec++;
+    }
     st.last = state;
+    st.now = now;
     if ((s + 1) % CURVE_STEP_SEC === 0) {
       st.curve.push(st.score);
       st.distCurve?.push(Math.round(st.metres ?? 0));
@@ -177,6 +223,46 @@ export function scoreTimeline(input: GameInput): GameState {
   return st;
 }
 
+export type OffReason = NonNullable<BlockResult['worst']>;
+
+export const OFF_REASON_TEXT: Record<OffReason, string> = {
+  'hr-low': 'heart rate below target',
+  'hr-high': 'heart rate above target',
+  'spm-low': 'stroke rate too low',
+  'spm-high': 'stroke rate too high',
+  'pace-slow': 'split too slow',
+  'pace-fast': 'split too fast',
+};
+
+/** Per-target share on target and the main reason for lost time in one block. */
+export function blockResult(ph: PhaseGame): BlockResult {
+  // Rounded down, so a block shows 90 % only when it reached gold's 90 % (89.6 % is silver).
+  const share = (on: number, judged: number) => Math.floor((on / judged) * 100 + 1e-9);
+  const pct = (t?: MetricTally) => (t && t.judged ? share(t.on, t.judged) : undefined);
+  const out: BlockResult = { pct: ph.judgedSec ? share(ph.onSec, ph.judgedSec) : 0 };
+  const hr = pct(ph.metrics.hr);
+  const spm = pct(ph.metrics.spm);
+  const pace = pct(ph.metrics.pace);
+  if (hr !== undefined) out.hr = hr;
+  if (spm !== undefined) out.spm = spm;
+  if (pace !== undefined) out.pace = pace;
+  let worst: [OffReason, number] | undefined;
+  const consider = (r: OffReason, sec?: number) => {
+    if (sec && (!worst || sec > worst[1])) worst = [r, sec];
+  };
+  consider('hr-low', ph.metrics.hr?.low);
+  consider('hr-high', ph.metrics.hr?.high);
+  consider('spm-low', ph.metrics.spm?.low);
+  consider('spm-high', ph.metrics.spm?.high);
+  consider('pace-slow', ph.metrics.pace?.low);
+  consider('pace-fast', ph.metrics.pace?.high);
+  if (worst) {
+    out.worst = worst[0];
+    out.worstSec = worst[1];
+  }
+  return out;
+}
+
 /** The game input of a stored session (undefined when it was not rowed with a strap or console). */
 export function gameInputOf(session: SessionRecord, settings: GameInput['settings'], rowedPhases?: IntervalPhase[]): GameInput | undefined {
   if (session.templateId !== 'row' || !session.rowing?.phaseStartedAt || (!session.hr && !session.rower)) return undefined;
@@ -187,9 +273,22 @@ export function gameInputOf(session: SessionRecord, settings: GameInput['setting
 }
 
 /** What is stored with the session at finish. */
-export function gameSummary(st: GameState): RowGame | undefined {
+export function gameSummary(st: GameState, phases: Pick<IntervalPhase, 'intensity' | 'kind'>[]): RowGame | undefined {
   if (st.judgedSec === 0) return undefined;
-  return { v: 1, score: st.score, onSec: st.onSec, judgedSec: st.judgedSec, maxMultiplier: st.maxMultiplier, medals: st.medals, curve: st.curve, ...(st.distCurve && st.distCurve.some((d) => d > 0) ? { distCurve: st.distCurve } : {}) };
+  const blocks = medalPhases(phases)
+    .slice(0, st.medals.length)
+    .map((i) => blockResult(st.phases[i]));
+  return {
+    v: GAME_VERSION,
+    score: st.score,
+    onSec: Math.round(st.onSec),
+    judgedSec: st.judgedSec,
+    maxMultiplier: st.maxMultiplier,
+    medals: st.medals,
+    curve: st.curve,
+    ...(st.distCurve && st.distCurve.some((d) => d > 0) ? { distCurve: st.distCurve } : {}),
+    ...(blocks.length ? { blocks } : {}),
+  };
 }
 
 /* ---------- ghost ---------- */
@@ -208,9 +307,13 @@ export function ghostFor(sessions: SessionRecord[], variantId: string, before: n
     .sort((a, b) => b.startedAt - a.startedAt);
   for (const s of prev) {
     const g = s.rowing?.game;
-    if (g?.curve.length) return { at: s.startedAt, curve: g.curve, distCurve: g.distCurve, score: g.score };
+    // Points are only comparable under the same rules: a game stored under older rules is rescored from its recordings.
+    if (g?.curve.length && g.v === GAME_VERSION) return { at: s.startedAt, curve: g.curve, distCurve: g.distCurve, score: g.score };
     const input = gameInputOf(s, settings);
-    if (!input) continue;
+    if (!input) {
+      if (g?.curve.length) return { at: s.startedAt, curve: g.curve, distCurve: g.distCurve, score: g.score };
+      continue;
+    }
     const st = scoreTimeline(input);
     if (st.judgedSec > 0) return { at: s.startedAt, curve: st.curve, distCurve: st.distCurve?.some((d) => d > 0) ? st.distCurve : undefined, score: st.score };
   }
@@ -244,8 +347,11 @@ export interface Best {
   previous?: number;
 }
 
-function bestsOf(list: SessionRecord[]): { score?: number; distance?: number; split?: number } {
-  const scores = list.map((s) => s.rowing?.game?.score).filter((x): x is number => x !== undefined);
+function bestsOf(list: SessionRecord[], gameVersion?: number): { score?: number; distance?: number; split?: number } {
+  // Scores are only compared under the same rules version.
+  const scores = list
+    .filter((s) => s.rowing?.game && (gameVersion === undefined || s.rowing.game.v === gameVersion))
+    .map((s) => s.rowing!.game!.score);
   const dists = list.map((s) => s.rowing?.distanceM).filter((x): x is number => !!x);
   const splits = list.map((s) => (s.rowing?.avgSplit ? parsePace(s.rowing.avgSplit) : undefined)).filter((x): x is number => x !== undefined);
   return {
@@ -259,7 +365,7 @@ function bestsOf(list: SessionRecord[]): { score?: number; distance?: number; sp
 export function newBests(sessions: SessionRecord[], session: SessionRecord): Best[] {
   if (session.templateId !== 'row') return [];
   const earlier = sessions.filter((s) => s.id !== session.id && s.templateId === 'row' && s.variantId === session.variantId && s.endedAt && s.startedAt < session.startedAt);
-  const before = bestsOf(earlier);
+  const before = bestsOf(earlier, session.rowing?.game?.v);
   const now = bestsOf([session]);
   const out: Best[] = [];
   if (now.score !== undefined && (before.score === undefined || now.score > before.score)) out.push({ kind: 'score', value: now.score, previous: before.score });
@@ -386,4 +492,50 @@ export function newBadges(sessions: SessionRecord[], session: SessionRecord): Ba
   const before = unlockedBadges(sessions.filter((s) => s.id !== session.id && s.startedAt < session.startedAt));
   const after = unlockedBadges(sessions.filter((s) => s.id === session.id || s.startedAt < session.startedAt));
   return BADGES.filter((b) => after.has(b.id) && !before.has(b.id));
+}
+
+/* ---------- explaining the score ---------- */
+
+function clock(sec: number): string {
+  const s = Math.round(sec);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+/** "split 4 s too slow (2:39 vs 2:25–2:35)" for a target that is off this second. */
+export function offText(m: MetricNow): string {
+  const band = (f: (v: number) => string) => (m.lo !== undefined && m.hi !== undefined ? (m.lo === m.hi ? f(m.lo) : `${f(m.lo)}–${f(m.hi)}`) : m.lo !== undefined ? `≥ ${f(m.lo)}` : m.hi !== undefined ? `≤ ${f(m.hi)}` : '');
+  const by = m.verdict === 'low' ? (m.lo ?? m.value) - m.value : m.value - (m.hi ?? m.value);
+  if (m.key === 'hr') return `heart rate ${Math.max(1, Math.round(by))} bpm ${m.verdict === 'low' ? 'low' : 'high'} (${Math.round(m.value)} vs ${band(String)})`;
+  if (m.key === 'spm') return `stroke rate ${Math.max(1, Math.round(by))} ${m.verdict === 'low' ? 'low' : 'high'} (${Math.round(m.value)} vs ${band(String)})`;
+  // Split: "low" is slower (more seconds), "high" faster.
+  const sec = m.verdict === 'low' ? m.value - (m.hi ?? m.value) : (m.lo ?? m.value) - m.value;
+  return `split ${Math.max(1, Math.round(sec))} s too ${m.verdict === 'low' ? 'slow' : 'fast'} (${clock(m.value)} vs ${band(clock)})`;
+}
+
+/** The live line under the tiles: what is on or off right now and what it does to the score. */
+/** "stroke rate and split" / "stroke rate" / "split": the console metrics still settling in a new block. */
+function settlingText(now: MetricNow[]): string | undefined {
+  const keys = now.filter((m) => m.verdict === 'lag' && m.key !== 'hr').map((m) => (m.key === 'spm' ? 'stroke rate' : 'split'));
+  return keys.length ? keys.join(' and ') : undefined;
+}
+
+export function statusLine(g: Pick<GameState, 'now' | 'last' | 'offRun' | 'multiplier' | 'combo'>): { tone: 'on' | 'off' | 'neutral'; text: string } {
+  if (g.last === 'none') {
+    const settling = settlingText(g.now);
+    if (settling) return { tone: 'neutral', text: `New block — settle in: ${settling} ${settling.includes(' and ') ? 'are' : 'is'} checked from 0:10.` };
+    if (g.now.some((m) => m.verdict === 'lag')) return { tone: 'neutral', text: 'Heart rate not checked yet — it takes ~1:30 to rise in a hard interval.' };
+    return { tone: 'neutral', text: 'Nothing to check yet — waiting for strap / console readings.' };
+  }
+  if (g.last === 'on') {
+    const next = nextMultiplierAt(g.combo);
+    const settling = settlingText(g.now);
+    return {
+      tone: 'on',
+      text: `${settling ? `On target (${settling} checked from 0:10)` : 'All on target'} · +${POINTS_PER_SEC * g.multiplier} pts/s${g.multiplier > 1 ? ` (×${g.multiplier})` : ''}${next !== undefined ? ` · ×${g.multiplier + 1} in ${next - g.combo} s` : ' · max combo'}`,
+    };
+  }
+  const off = g.now.filter((m) => m.verdict === 'low' || m.verdict === 'high');
+  const combo = g.offRun < COMBO_GRACE_SEC ? ` — combo lost in ${COMBO_GRACE_SEC - g.offRun} s` : ' — combo back to ×1';
+  const what = off.map(offText).join(' · ');
+  return { tone: 'off', text: `${what.charAt(0).toUpperCase()}${what.slice(1)}${combo}` };
 }

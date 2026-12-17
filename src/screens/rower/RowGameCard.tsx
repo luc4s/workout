@@ -2,7 +2,8 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { getTemplate, getVariant } from '../../data/program';
 import { db, DEFAULT_SETTINGS, type SessionRecord, type Settings } from '../../db/db';
 import { fmtPace } from '../../logic/rowing';
-import { ghostFor, medalPhases, newBadges, newBests, type Best } from '../../logic/rowgame';
+import { formatClock } from '../../hooks/useNow';
+import { GAME_RULES, ghostFor, medalPhases, METRIC_LABEL, newBadges, newBests, OFF_REASON_TEXT, type Best } from '../../logic/rowgame';
 
 const fmt = (n: number) => n.toLocaleString('en-US').replace(/,/g, ' ');
 const MEDAL_LABEL = { gold: 'Gold', silver: 'Silver', bronze: 'Bronze' } as const;
@@ -44,15 +45,36 @@ export function RowGameCard({ session }: { session: SessionRecord }) {
           unit={ghost ? `${metres !== undefined ? `${points! >= 0 ? '+' : '−'}${fmt(Math.abs(points!))} points · ` : 'points · '}${new Date(ghost.at).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}` : 'first time on this workout'}
         />
       </div>
-      {game.medals.length > 0 && (
-        <div className="row wrap" style={{ gap: 8 }}>
-          {game.medals.map((m, i) => (
-            <span key={i} className={`medal-chip ${m ?? 'none'}`}>
-              <b className={`medal ${m ?? ''}`} /> {labels[i] ?? `Block ${i + 1}`} · {m ? MEDAL_LABEL[m] : 'no medal'}
-            </span>
-          ))}
-        </div>
-      )}
+      {game.medals.length > 0 &&
+        (game.blocks ? (
+          <div className="list">
+            {game.medals.map((m, i) => {
+              const r = game.blocks![i];
+              const per = r ? (['hr', 'spm', 'pace'] as const).filter((k) => r[k] !== undefined).map((k) => `${METRIC_LABEL[k]} ${r[k]} %`) : [];
+              return (
+                <div key={i} className="row wrap" style={{ gap: 10, alignItems: 'flex-start' }}>
+                  <span className={`medal-chip ${m ?? 'none'}`} style={{ minWidth: 190 }}>
+                    <b className={`medal ${m ?? ''}`} /> {labels[i] ?? `Block ${i + 1}`} · {m ? MEDAL_LABEL[m] : 'no medal'}
+                  </span>
+                  {r && (
+                    <span className="muted num" style={{ fontSize: 14, flex: 1, minWidth: 200 }}>
+                      <b>{r.pct} %</b> on target{per.length > 1 ? ` (${per.join(' · ')})` : ''}
+                      {r.worst && r.worstSec ? ` · most time lost: ${OFF_REASON_TEXT[r.worst]} (${formatClock(r.worstSec)})` : ''}
+                    </span>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="row wrap" style={{ gap: 8 }}>
+            {game.medals.map((m, i) => (
+              <span key={i} className={`medal-chip ${m ?? 'none'}`}>
+                <b className={`medal ${m ?? ''}`} /> {labels[i] ?? `Block ${i + 1}`} · {m ? MEDAL_LABEL[m] : 'no medal'}
+              </span>
+            ))}
+          </div>
+        ))}
       {bests.map((b) => (
         <div key={b.kind} className="note good">
           New personal best — {bestText(b)}
@@ -63,9 +85,15 @@ export function RowGameCard({ session }: { session: SessionRecord }) {
           Badge unlocked: <b>{b.name}</b> — {b.how}
         </div>
       ))}
-      <div className="faint" style={{ fontSize: 13 }}>
-        10 points a second on target × the combo (×2 after 30 s, ×3 after 90 s, ×4 after 3 min; 3 s off target breaks it). Medals: 90 / 75 / 50 % of an interval on target.
-      </div>
+      {game.v === 1 && <div className="faint" style={{ fontSize: 13 }}>Scored under the first rules (a second counted only with every target on, raw readings) — not comparable with newer scores.</div>}
+      <details className="faint" style={{ fontSize: 14 }}>
+        <summary>How scoring works</summary>
+        <ul className="bullets">
+          {GAME_RULES.map((r) => (
+            <li key={r}>{r}</li>
+          ))}
+        </ul>
+      </details>
     </div>
   );
 }

@@ -82,6 +82,14 @@ backups. Every change must keep that data working with **no migration step**:
   ids are stable (never rename or remove one). Cue decisions stay in the pure `cuesBetween`; playback
   is a no-op until a tap unlocks audio. Full screen and audio both need a user gesture: request them
   in the tap handler before anything is awaited.
+- Game rules are versioned (`RowGame.v`, `GAME_VERSION`). A change to how seconds are judged or
+  scored is a new version: stored games keep their score, `bestsOf` only compares games of the same
+  version, and `ghostFor` rescores older ones from their recordings. `GAME_RULES`, `statusLine` and
+  the result card must say what the code does — update them with any rule change. Smoothing, slack
+  and the settle time live in `rowing.ts` (`SPM_*`, `PACE_*`, `smoothedRower`) and `SETTLE_SEC`.
+- Shown percentages round down (`blockResult`) so they never reach a medal threshold the block missed.
+- The pacer (`Pacer.tsx`) only reads `pacerPosition` (pure, in `rowing.ts`); its click is the `beat`
+  cue, behind the optional `Settings.rowingPacerBeat`.
 - Rowing machine: `src/rower/ble.ts` is the only place that touches the FTMS service; recordings live
   in the optional `SessionRecord.rower` (plus `Settings.rowerName` / `rowerAutoStart`), sessions
   without a console render as before. The scan tool only reads; it never stores or sends anything.
