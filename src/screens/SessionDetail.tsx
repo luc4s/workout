@@ -177,7 +177,9 @@ function EditSet({ set, variantId, onDone }: { set: SetRecord; variantId: string
             });
             // Relabelling the latest session of an exercise also changes the variation remembered for next time.
             if (variationEdited && s.variationId && !isForceVariant(variantId)) {
-              const latest = (await db.sets.where('slot').equals(set.slot).toArray()).reduce((a, b) => (b.completedAt > a.completedAt ? b : a));
+              // Force shares the slot but keeps its settings in its own logs.
+              const force = new Set((await db.sessions.toArray()).filter((x) => isForceVariant(x.variantId)).map((x) => x.id));
+              const latest = (await db.sets.where('slot').equals(set.slot).toArray()).filter((x) => !force.has(x.sessionId)).reduce((a, b) => (b.completedAt > a.completedAt ? b : a));
               if (latest.sessionId === set.sessionId) {
                 const settings = await getSettings();
                 await saveSettings({ variations: { ...settings.variations, [set.slot]: s.variationId } });

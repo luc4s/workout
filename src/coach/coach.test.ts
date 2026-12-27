@@ -4,13 +4,13 @@ import { getTemplate, PRESCRIPTIONS } from '../data/program';
 import { db, DEFAULT_SETTINGS, type SessionRecord, type SetRecord } from '../db/db';
 import { recommendSession, sessionReview, trainingStats, type CoachSuggestion } from '../logic/coach';
 import { resolveWeek } from '../logic/forceWeek';
-import { applySuggestion, canApply, setupPath } from './apply';
+import { applySuggestion, canApply, followsForce, setupPath } from './apply';
 import { askAnalysis, askBrief, askReview, pingCoach } from './ask';
 import { callCoach, costOf, FALLBACK_MODEL, modelLabel, PRIMARY_MODEL } from './client';
 import { athleteNotes, buildAnalysisContext, buildBriefContext, NOTES_MAX, recentSessions } from './context';
 import { SYSTEM_PROMPT } from './prompts';
 import { ANALYSIS_SCHEMA, BRIEF_SCHEMA, parseAnalysis, parseRestNote, REST_NOTE_SCHEMA, sanitizeSuggestions } from './schema';
-import { coachNotesKey, getCoachConfig } from './store';
+import { coachNotesKey, getCoachConfig, getCoachNext } from './store';
 
 type Body = Record<string, unknown>;
 
@@ -339,6 +339,18 @@ describe('context and prompt', () => {
     const saved = (await db.kv.get('settings'))!.value as typeof DEFAULT_SETTINGS;
     expect(resolveWeek(saved, Date.now()).reduced).toBe(true);
     await db.kv.delete('settings');
+  });
+
+  it('a review follows the program of its session, not the active plan', async () => {
+    const settings = { ...DEFAULT_SETTINGS, program: 'force' as const };
+    expect(followsForce('summary', { settings, variantId: 'standard' })).toBe(false);
+    expect(followsForce('summary', { settings: DEFAULT_SETTINGS, variantId: 'force30-balanced' })).toBe(true);
+    expect(followsForce('home', { settings, variantId: 'vo2max-30' })).toBe(true);
+    await db.kv.clear();
+    await applySuggestion({ kind: 'deload', reason: 'x' }, 'summary', { settings, templateId: 'A', variantId: 'standard' });
+    expect((await getCoachNext())?.flags?.deload).toBe(true);
+    expect(await db.kv.get('settings')).toBeUndefined();
+    await db.kv.clear();
   });
 
   it('the system prompt names every slot and variation and contains no date', () => {

@@ -144,7 +144,7 @@ export function CoachReviewCard(props: { session: SessionRecord; sets: SetRecord
       <SuggestionList
         suggestions={suggestions}
         scope="summary"
-        ctx={{ settings, templateId: session.templateId }}
+        ctx={{ settings, templateId: session.templateId, variantId: session.variantId }}
         source={(s) => (review.suggestions.includes(s) ? 'rules' : stored ? modelLabel(stored.model, stored.fallback) : undefined)}
       />
 

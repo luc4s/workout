@@ -240,8 +240,11 @@ export interface SetInput {
 
 export async function logSet(runner: RunnerState, step: WorkStep, input: SetInput): Promise<SetRecord> {
   const plan = runner.plans[step.slot] ?? {};
+  const id = `${runner.sessionId}:${step.id}`;
+  // Correcting a logged set keeps when and how it was done: the time spent on the correction is not the set's.
+  const before = runner.done[step.id] ? await db.sets.get(id) : undefined;
   const record: SetRecord = {
-    id: `${runner.sessionId}:${step.id}`,
+    id,
     sessionId: runner.sessionId,
     templateId: runner.templateId,
     slot: step.slot,
@@ -255,6 +258,12 @@ export async function logSet(runner: RunnerState, step: WorkStep, input: SetInpu
     badDay: runner.flags.badDay || undefined,
     deload: runner.flags.deload || undefined,
   };
+  if (before) {
+    record.completedAt = before.completedAt;
+    record.durationSec = before.durationSec;
+    if (before.hr) record.hr = before.hr;
+    else delete record.hr;
+  }
   await db.sets.put(record);
 
   // Remember variation / load choices for next time.

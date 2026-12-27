@@ -73,6 +73,11 @@ export function suggestionLabel(s: CoachSuggestion): string {
   }
 }
 
+/** Which program's rules apply: a review follows the session it is about, everything else the active plan. */
+export function followsForce(scope: ApplyScope, ctx: Pick<ApplyContext, 'settings' | 'variantId'>): boolean {
+  return scope === 'summary' ? isForceVariant(ctx.variantId) : ctx.settings.program === 'force';
+}
+
 /** Whether the suggestion can be applied in this scope / state (e.g. no mid-session deload). */
 export function canApply(s: CoachSuggestion, scope: ApplyScope, state?: RunnerState, forcePlan = false): boolean {
   if (state?.force) {
@@ -110,7 +115,7 @@ export async function applySuggestion(s: CoachSuggestion, scope: ApplyScope, ctx
   const kg = typeof s.value === 'number' ? s.value : Number(s.value);
   switch (s.kind) {
     case 'deload':
-      if (ctx.settings.program === 'force') {
+      if (followsForce(scope, ctx)) {
         // One set per movement for the rest of this week, or next week when this one is done.
         const now = Date.now();
         const view = weekView(ctx.settings, await db.sessions.toArray(), [], now);
