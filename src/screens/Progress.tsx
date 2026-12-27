@@ -1,13 +1,15 @@
 import { useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
+import { isForceVariant } from '../data/force';
 import { PRESCRIPTIONS, PULLUP_ROADMAP, templateOfKey } from '../data/program';
 import { db, DEFAULT_SETTINGS, saveSettings, type Settings } from '../db/db';
 import { BarChart, LineChart } from '../components/charts';
-import { labelOf, weekStart } from '../logic/schedule';
+import { labelOf, sessionLabel, weekStart } from '../logic/schedule';
 import { groupBySession, variationOf } from '../logic/progression';
 import { advanceStage } from '../logic/session';
 import { PULLUP_ROADMAP_TEXT } from '../data/rules';
 import { RowingProgressCard } from './rower/RowingProgressCard';
+import { ForceProgressCard } from './force/ForceProgressCard';
 
 const WEEK = 7 * 24 * 3600 * 1000;
 
@@ -21,7 +23,8 @@ export default function Progress() {
 
   if (!data) return null;
   const { sessions, sets, settings } = data;
-  const ended = new Set(sessions.map((s) => s.id));
+  // Force has its own card: its slots are shared but its rep ranges are not.
+  const ended = new Set(sessions.filter((s) => !isForceVariant(s.variantId)).map((s) => s.id));
   const slotsWithData = Object.keys(PRESCRIPTIONS).filter((k) => sets.some((s) => s.slot === k && ended.has(s.sessionId)));
   const current = slot && slotsWithData.includes(slot) ? slot : slotsWithData[0];
 
@@ -35,7 +38,7 @@ export default function Progress() {
       key: String(w),
       label: new Date(w).toLocaleDateString(undefined, { day: 'numeric', month: 'short' }),
       value: minutes,
-      detail: list.length ? list.map((s) => labelOf(s.templateId)).join(', ') : 'No sessions',
+      detail: list.length ? list.map((s) => sessionLabel(s)).join(', ') : 'No sessions',
     };
   });
   const last4 = sessions.filter((s) => s.startedAt >= thisWeek - 3 * WEEK);
@@ -113,6 +116,8 @@ export default function Progress() {
         <BarChart bars={weekBars} unit=" min" />
       </div>
 
+      <ForceProgressCard sessions={sessions} sets={sets} />
+
       <RowingProgressCard sessions={sessions} />
 
       {(readiness.length > 0 || loadBars.some((b) => b.value > 0)) && (
@@ -161,7 +166,7 @@ export default function Progress() {
           )}
         </div>
         {slotsWithData.length === 0 ? (
-          <div className="empty">Log a session to see charts here.</div>
+          <div className="empty">Log a session{sessions.some((s) => isForceVariant(s.variantId)) ? ' of the original program' : ''} to see charts here.</div>
         ) : (
           <>
             <div className="chips">

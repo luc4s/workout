@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { setupPath } from '../../coach/apply';
 import { askBrief } from '../../coach/ask';
 import { modelLabel } from '../../coach/client';
 import type { Brief } from '../../coach/schema';
 import { coachNotesKey, getCachedBrief, localDate, setCachedBrief, useCoachConfig } from '../../coach/store';
-import { Note } from '../../components/controls';
-import { getTemplate, getVariant, targetMinOf, visibleVariants } from '../../data/program';
+import { Chips, Note } from '../../components/controls';
+import { isForceVariant, type ForceLength } from '../../data/force';
+import { getTemplate, getVariant, sessionName, targetMinOf, visibleVariants } from '../../data/program';
 import type { CoachStored, SessionRecord, SetRecord, Settings } from '../../db/db';
 import { recommendSession, sessionOverview, type HrContext, type SessionOverview } from '../../logic/coach';
 import { weeklyLoad } from '../../hr/metrics';
@@ -33,12 +35,15 @@ export function CoachCard(props: { sessions: SessionRecord[]; sets: SetRecord[];
     const load = withLoad.length ? weeklyLoad(withLoad, [ws - 7 * 24 * 3600 * 1000, ws]) : undefined;
     return { readiness: latest, load: load ? { week: load.trimp[1], prevWeek: load.trimp[0], monotony: load.monotony } : undefined };
   }, [sessions]); // eslint-disable-line react-hooks/exhaustive-deps
-  const rec = useMemo(() => recommendSession(sessions, sets, settings, now, hrCtx), [sessions, sets, settings, hrCtx]); // eslint-disable-line react-hooks/exhaustive-deps
+  /** Force: minutes picked here instead of the planned ones; the session adapts. */
+  const [length, setLength] = useState<ForceLength>();
+  const rec = useMemo(() => recommendSession(sessions, sets, settings, now, hrCtx, length), [sessions, sets, settings, hrCtx, length]); // eslint-disable-line react-hooks/exhaustive-deps
   const template = getTemplate(rec.templateId);
+  const force = isForceVariant(rec.variantId);
   const variantId = rec.variantId ?? visibleVariants(template)[0].id;
   const flags = { badDay: false, deload: !!rec.flags.deload, finisher: rec.flags.finisher ?? true };
   const prepKey = `${rec.templateId}:${variantId}:${flags.deload}:${flags.finisher}`;
-  const [overview, setOverview] = useState<{ key: string; data: SessionOverview }>();
+  const [overview, setOverview] = useState<{ key: string; data: SessionOverview; adapted?: string[] }>();
   const [brief, setBrief] = useState<CoachStored<Brief>>();
   const [briefState, setBriefState] = useState<'idle' | 'loading' | 'error'>('idle');
   const [briefError, setBriefError] = useState<string>();
@@ -51,7 +56,7 @@ export function CoachCard(props: { sessions: SessionRecord[]; sets: SetRecord[];
   useEffect(() => {
     let cancelled = false;
     prepareSession({ templateId: rec.templateId, variantId, flags }).then((p) => {
-      if (!cancelled) setOverview({ key: prepKey, data: sessionOverview(p) });
+      if (!cancelled) setOverview({ key: prepKey, data: sessionOverview(p), adapted: p.force?.why });
     });
     return () => {
       cancelled = true;
@@ -59,6 +64,7 @@ export function CoachCard(props: { sessions: SessionRecord[]; sets: SetRecord[];
   }, [prepKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const ready = overview?.key === prepKey ? overview.data : undefined;
+  const adapted = overview?.key === prepKey ? overview.adapted : undefined;
   const canAsk = !!cfg?.apiKey && cfg.brief;
   const notesKey = coachNotesKey(settings.coachNotes);
 
@@ -135,16 +141,40 @@ export function CoachCard(props: { sessions: SessionRecord[]; sets: SetRecord[];
       </div>
       <div className="stack tight">
         <h2 style={{ fontSize: 23 }}>
-          {template.name}
-          {template.variants.length > 1 ? ` · ${variant.name}` : ''}
+          {force ? sessionName(template.id, variantId) : `${template.name}${visibleVariants(template).length > 1 ? ` · ${variant.name}` : ''}`}
         </h2>
         <div className="muted">
-          {template.subtitle}
+          {force ? `${ready ? `${ready.rows.reduce((a, r) => a + r.sets, 0)} sets` : ' '}` : template.subtitle}
           {ready && template.id !== 'row' ? ` · est. ${ready.estMin} min` : template.id === 'row' ? ` · ${targetMinOf(template, variantId)} min` : ''}
-          {flags.deload ? ' · deload' : ''}
+          {flags.deload ? (force ? ' · reduced week' : ' · deload') : ''}
         </div>
       </div>
+      {rec.force && force && (
+        <Chips
+          options={[
+            { id: '30', label: '30 min' },
+            { id: '45', label: '45 min' },
+          ]}
+          value={String(rec.force.length) as '30' | '45'}
+          onChange={(v) => setLength(Number(v) as ForceLength)}
+        />
+      )}
       <div className="faint">{rec.reason}</div>
+      {adapted && adapted.length > 0 && (
+        <div className="stack tight">
+          <div className="section-title">Adapted to your week</div>
+          <ul className="bullets muted" style={{ fontSize: 14 }}>
+            {adapted.map((w) => (
+              <li key={w}>{w}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {rec.force && !force && rec.force.view.leftSets > 0 && rec.force.view.done.length > 0 && (
+        <button type="button" className="btn small" style={{ alignSelf: 'flex-start' }} onClick={() => setLength(30)}>
+          Do a 30 min with what is left
+        </button>
+      )}
       {rec.why.filter((w) => w !== rec.reason).length > 0 && (
         <ul className="bullets muted" style={{ fontSize: 14 }}>
           {rec.why
@@ -253,13 +283,13 @@ export function CoachCard(props: { sessions: SessionRecord[]; sets: SetRecord[];
       <SuggestionList
         suggestions={suggestions}
         scope="home"
-        ctx={{ settings, templateId: rec.templateId }}
+        ctx={{ settings, templateId: rec.templateId, variantId: rec.variantId }}
         source={(s) => (rec.suggestions.includes(s) ? 'rules' : brief ? modelLabel(brief.model, brief.fallback) : undefined)}
       />
 
       <button
         className="btn primary huge block"
-        onClick={() => navigate(`/setup/${rec.templateId}`, { state: { flags: rec.flags, variantId: rec.variantId } })}
+        onClick={() => navigate(setupPath(rec.templateId, rec.variantId), { state: { flags: rec.flags, variantId: rec.variantId } })}
         disabled={busy}
       >
         Set up session

@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { Link, useParams } from 'react-router-dom';
-import { getTemplate, PRESCRIPTIONS, PULLUP_ROADMAP, targetMinOf } from '../data/program';
+import { isForceVariant } from '../data/force';
+import { getTemplate, prescriptionFor, PULLUP_ROADMAP, sessionName, targetMinOf } from '../data/program';
 import { db, DEFAULT_SETTINGS, type SetRecord, type Settings } from '../db/db';
 import { sessionReview, usualRecoveryOf } from '../logic/coach';
 import { SessionHrCard } from './hr/SessionHrCard';
@@ -30,7 +31,7 @@ export default function Summary() {
 
   useEffect(() => {
     if (!session) return;
-    nextTimeSuggestions(session.templateId, session.variantId).then(setNext);
+    nextTimeSuggestions(session.templateId, session.variantId, session).then(setNext);
   }, [session, stageDone]);
 
   const previousHr = useMemo(
@@ -61,6 +62,7 @@ export default function Summary() {
   const prs = review?.prs ?? [];
   const template = getTemplate(session.templateId);
   const targetMin = targetMinOf(template, session.variantId);
+  const force = isForceVariant(session.variantId);
   const duration = ((session.endedAt ?? Date.now()) - session.startedAt) / 1000;
   const bySlot = groupSlots(sets);
   const totalReps = sets.reduce((a, s) => a + (s.repsLeft !== undefined ? (s.repsLeft ?? 0) + (s.repsRight ?? 0) : s.reps), 0);
@@ -71,7 +73,7 @@ export default function Summary() {
       <div className="page-head">
         <div className="stack tight">
           <span className="badge good">Session complete</span>
-          <h1>{template.name}</h1>
+          <h1>{sessionName(session.templateId, session.variantId)}</h1>
           <div className="muted">
             {new Date(session.startedAt).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })}
           </div>
@@ -90,7 +92,11 @@ export default function Summary() {
       </div>
 
       {duration / 60 > targetMin + 2 && (
-        <Note kind="warn">Session crept past {targetMin} min — tighten superset transitions or drop the finisher next time.</Note>
+        force ? (
+          <Note kind="info">{Math.round(duration / 60)} min for a {targetMin} min slot. Good sets come first: next time leave out the ab wheel rather than rush.</Note>
+        ) : (
+          <Note kind="warn">Session crept past {targetMin} min — tighten superset transitions or drop the finisher next time.</Note>
+        )
       )}
       {prs.map((p) => (
         <Note key={p} kind="good">
@@ -129,9 +135,9 @@ export default function Summary() {
               {bySlot.map(([slot, list]) => (
                 <div key={slot} className="row between wrap">
                   <div>
-                    <div style={{ fontWeight: 650 }}>{PRESCRIPTIONS[slot]?.name ?? slot}</div>
+                    <div style={{ fontWeight: 650 }}>{prescriptionFor(slot, session.variantId)?.name ?? slot}</div>
                     <div className="faint" style={{ fontSize: 14 }}>
-                      {variationOf(PRESCRIPTIONS[slot], list[0].variationId)?.name}
+                      {variationOf(prescriptionFor(slot, session.variantId), list[0].variationId)?.name}
                     </div>
                   </div>
                   <div className="num muted">

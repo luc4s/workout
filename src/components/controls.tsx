@@ -4,34 +4,40 @@ import { IconCheck, IconInfo, IconWarn } from './icons';
 
 export function Stepper(props: {
   label: string;
-  value: number;
+  /** undefined: not answered yet, shown as `empty`; the first tap goes to `start`. */
+  value: number | undefined;
   onChange: (v: number) => void;
+  start?: { down: number; up: number };
+  empty?: string;
   step?: number;
   min?: number;
   max?: number;
   unit?: string;
+  /** Leave undefined to keep its line free (no jump when it appears); null when there is never one. */
   hint?: ReactNode;
   hit?: boolean;
   format?: (v: number) => string;
 }) {
-  const { label, value, onChange, step = 1, min = 0, max = 999, unit, hint, hit, format } = props;
+  const { label, value, onChange, step = 1, min = 0, max = 999, unit, hint, hit, format, start, empty = '—' } = props;
   const set = (v: number) => onChange(Math.max(min, Math.min(max, Math.round(v * 100) / 100)));
+  const tap = (dir: 1 | -1) => set(value !== undefined ? value + dir * step : ((dir > 0 ? start?.up : start?.down) ?? min));
+  const text = value === undefined ? empty : format ? format(value) : String(value);
   return (
     <div className={`stepper${hit ? ' target-hit' : ''}`}>
       <div className="label">{label}</div>
       <div className="controls">
-        <button type="button" aria-label={`Decrease ${label}`} onClick={() => set(value - step)}>
+        <button type="button" aria-label={`Decrease ${label}`} onClick={() => tap(-1)}>
           −
         </button>
-        <div className="value">
-          {format ? format(value) : value}
+        <div className={`value${text.length > 3 ? ' long' : ''}`}>
+          {text}
           {unit && <small>{unit}</small>}
         </div>
-        <button type="button" aria-label={`Increase ${label}`} onClick={() => set(value + step)}>
+        <button type="button" aria-label={`Increase ${label}`} onClick={() => tap(1)}>
           +
         </button>
       </div>
-      <div className="hint">{hint}</div>
+      {hint !== null && <div className="hint">{hint}</div>}
     </div>
   );
 }

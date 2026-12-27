@@ -1,6 +1,7 @@
 import { useLiveQuery } from 'dexie-react-hooks';
 import { Link } from 'react-router-dom';
-import { getTemplate } from '../data/program';
+import { isForceVariant } from '../data/force';
+import { sessionName } from '../data/program';
 import { db } from '../db/db';
 import { formatClock } from '../hooks/useNow';
 import { weekStart } from '../logic/schedule';
@@ -42,16 +43,15 @@ export default function History() {
             </div>
             <div className="card flat list" style={{ padding: '4px 20px' }}>
               {list.map((s) => {
-                const t = getTemplate(s.templateId);
                 return (
                   <Link key={s.id} to={`/history/${s.id}`} className="row" style={{ textDecoration: 'none', color: 'inherit', minHeight: 56 }}>
                     <div style={{ width: 110 }} className="muted">
                       {new Date(s.startedAt).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric' })}
                     </div>
                     <div style={{ flex: 1, fontWeight: 650 }}>
-                      {t.name}
+                      {sessionName(s.templateId, s.variantId)}
                       {s.flags.badDay && <span className="badge warn" style={{ marginLeft: 8 }}>bad day</span>}
-                      {s.flags.deload && <span className="badge" style={{ marginLeft: 8 }}>deload</span>}
+                      {s.flags.deload && <span className="badge" style={{ marginLeft: 8 }}>{isForceVariant(s.variantId) ? 'reduced' : 'deload'}</span>}
                     </div>
                     <div className="muted num">
                       {s.hr?.summary ? `♥ ${s.hr.summary.avg} · ` : ''}

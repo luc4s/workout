@@ -11,6 +11,7 @@ import Library from './screens/Library';
 import ExerciseDetail from './screens/ExerciseDetail';
 import Reference from './screens/Reference';
 import SettingsScreen from './screens/Settings';
+import WeekPlanner from './screens/force/WeekPlanner';
 import { backfillKcal } from './hr/recorder';
 import { strap } from './hr/ble';
 import { rememberDevices } from './hr/remember';
@@ -56,6 +57,7 @@ function Shell() {
         <Routes>
           <Route path="/" element={<Home />} />
           <Route path="/setup/:templateId" element={<SessionSetup />} />
+          <Route path="/week" element={<WeekPlanner />} />
           <Route path="/summary/:id" element={<Summary />} />
           <Route path="/history" element={<History />} />
           <Route path="/history/:id" element={<SessionDetail />} />

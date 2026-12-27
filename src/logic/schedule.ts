@@ -1,4 +1,5 @@
-import { isHardRowing } from '../data/program';
+import { isForceVariant } from '../data/force';
+import { getTemplate, getVariant, isHardRowing } from '../data/program';
 import type { TemplateId } from '../data/types';
 import type { SessionRecord } from '../db/db';
 
@@ -36,7 +37,12 @@ export function warningsFor(templateId: TemplateId, sessions: SessionRecord[], n
   today.setHours(0, 0, 0, 0);
   const yesterday = today.getTime() - DAY;
 
-  if (isFull(templateId)) {
+  if (isForceVariant(variantId)) {
+    const last = done.find((s) => s.templateId !== 'row');
+    if (last && last.startedAt >= yesterday) {
+      warnings.push(`You did strength ${last.startedAt >= today.getTime() ? 'today' : 'yesterday'}. Keep at least one day without strength between sessions.`);
+    }
+  } else if (isFull(templateId)) {
     const lastFull = done.find((s) => isFull(s.templateId));
     if (lastFull && lastFull.startedAt >= yesterday) {
       warnings.push(`Session ${lastFull.templateId} was ${lastFull.startedAt >= today.getTime() ? 'today' : 'yesterday'} — never put the two full sessions back-to-back.`);
@@ -90,6 +96,11 @@ export function suggestNext(sessions: SessionRecord[], now: number): NextSuggest
 
 export function labelOf(t: TemplateId): string {
   return t === 'A' ? 'Session A' : t === 'B' ? 'Session B' : t === 'micro' ? 'Micro' : 'Rowing';
+}
+
+/** Short label of a logged session: the Force name when it was one, else the template's. */
+export function sessionLabel(s: Pick<SessionRecord, 'templateId' | 'variantId'>): string {
+  return isForceVariant(s.variantId) ? getVariant(getTemplate(s.templateId), s.variantId).title ?? labelOf(s.templateId) : labelOf(s.templateId);
 }
 
 export function relativeDay(ts: number, now: number): string {

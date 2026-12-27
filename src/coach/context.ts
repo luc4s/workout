@@ -5,12 +5,14 @@
  */
 import { getTemplate, getVariant, PRESCRIPTIONS, PULLUP_ROADMAP, targetMinOf, templateOfKey } from '../data/program';
 import { isWorkPhase, phaseRowerReport } from '../logic/rowing';
+import { isForceVariant } from '../data/force';
 import type { TemplateId } from '../data/types';
 import type { BlockResult, HrSummary, RowerSummary, SessionRecord, SetRecord, Settings } from '../db/db';
 import { restTakenBefore, type SessionOverview, type SessionRecommendation, type SessionReview, type SetFeedback, type TrainingStats } from '../logic/coach';
 import { clampStage, weeksSince } from '../logic/progression';
 import { sessionElapsedMs, type RunnerState } from '../logic/runner';
 import { ROTATION, sessionsInWeek, weekStart } from '../logic/schedule';
+import { DAY_NAMES, weekView } from '../logic/forceWeek';
 import { nextWorkStep, type WorkStep } from '../logic/steps';
 import { loadFor, targetFor } from '../logic/targets';
 import { localDate } from './store';
@@ -47,6 +49,8 @@ export function rowerBrief(r?: RowerSummary): RowerBrief | undefined {
 export interface RecentSession {
   d: string;
   t: TemplateId;
+  /** Force plan sessions only (other sessions of the template have different rep ranges). */
+  variant?: string;
   flags?: string;
   min?: number;
   notes?: string;
@@ -72,6 +76,7 @@ export interface CoachContext {
     /** Notes the athlete wrote for the coach, newest first. */
     notes?: { d: string; text: string }[];
     lastDeloadAt?: string;
+    program?: 'force';
     bodyweightKg?: number;
     pullupMax: number;
     pullupStage: string;
@@ -82,7 +87,7 @@ export interface CoachContext {
     loads: Record<string, number>;
     hr?: { hrMax?: number; hrRest?: number; birthYear?: number; sex?: string };
   };
-  week: { done: TemplateId[]; missing: TemplateId[] };
+  week: { done: TemplateId[]; missing: TemplateId[]; force?: { format: string; reduced?: boolean; planned: string[]; setsDone: number; setsLeft: Record<string, number> } };
   recent: RecentSession[];
   rules: unknown;
   today_session?: {
@@ -123,6 +128,7 @@ export function recentSessions(sessions: SessionRecord[], sets: SetRecord[], n: 
       if (x.rir !== undefined) (e.rir ??= []).push(x.rir);
     }
     const out: RecentSession = { d: dayLabel(s.startedAt), t: s.templateId, slots };
+    if (isForceVariant(s.variantId)) out.variant = s.variantId;
     const f = flagsOf(s);
     if (f) out.flags = f;
     if (s.endedAt) out.min = Math.round((s.endedAt - s.startedAt) / 60000);
@@ -154,6 +160,7 @@ function athlete(settings: Settings, sessions: SessionRecord[], now: number, max
   const notes = athleteNotes(settings, maxNotes);
   return {
     ...(notes.length ? { notes } : {}),
+    ...(settings.program === 'force' ? { program: 'force' as const } : {}),
     bodyweightKg: settings.bodyweightKg,
     pullupMax: settings.pullupMax,
     pullupStage: `${clampStage(settings.pullupStage)}: ${PULLUP_ROADMAP[clampStage(settings.pullupStage)].label}`,
@@ -166,8 +173,23 @@ function athlete(settings: Settings, sessions: SessionRecord[], now: number, max
   };
 }
 
-function weekOf(sessions: SessionRecord[], now: number): CoachContext['week'] {
+function weekOf(sessions: SessionRecord[], now: number, settings: Settings, sets: SetRecord[]): CoachContext['week'] {
   const done = [...new Set(sessionsInWeek(sessions, weekStart(now)).map((s) => s.templateId))];
+  if (settings.program === 'force') {
+    const v = weekView(settings, sessions, sets, now);
+    const planned = v.entries.filter((e) => e.status === 'planned');
+    return {
+      done,
+      missing: [...planned.map((e) => e.template), ...(done.includes('row') ? [] : ['row' as const])],
+      force: {
+        format: v.week.format,
+        ...(v.week.reduced ? { reduced: true } : {}),
+        planned: planned.map((e) => `${e.template} ${DAY_NAMES[e.day]} ${e.length} min`),
+        setsDone: v.doneSets,
+        setsLeft: v.remaining,
+      },
+    };
+  }
   return { done, missing: ROTATION.filter((t) => !done.includes(t)) };
 }
 
@@ -189,7 +211,7 @@ export function buildBriefContext(input: {
   return {
     today: dayLabel(now),
     athlete: athlete(settings, sessions, now),
-    week: weekOf(sessions, now),
+    week: weekOf(sessions, now, settings, sets),
     recent: recentSessions(sessions, sets, 8),
     rules: {
       recommended: {
@@ -264,7 +286,7 @@ export function buildRestContext(input: {
   return {
     today: dayLabel(now),
     athlete: athlete(settings, sessions, now),
-    week: weekOf(sessions, now),
+    week: weekOf(sessions, now, settings, sets),
     recent: recentSessions(sessions, sets, 4, state.startedAt),
     rules: {
       lastSet: feedback,
@@ -304,7 +326,7 @@ export function buildReviewContext(input: {
   return {
     today: dayLabel(now),
     athlete: athlete(settings, sessions, now),
-    week: weekOf(sessions, now),
+    week: weekOf(sessions, now, settings, allSets),
     recent: recentSessions(sessions, allSets, 8, session.startedAt, true),
     rules: {
       ...review,
@@ -428,7 +450,7 @@ export function buildAnalysisContext(input: { stats: TrainingStats; sessions: Se
   return {
     today: dayLabel(now),
     athlete: { ...athlete(settings, sessions, now, NOTES_MAX_ANALYSIS), lastDeloadAt: d(settings.lastDeloadAt) },
-    week: weekOf(sessions, now),
+    week: weekOf(sessions, now, settings, sets),
     recent: [],
     history: detailedSessions(sessions, sets),
     rules: {

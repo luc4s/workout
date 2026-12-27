@@ -1,4 +1,5 @@
 import type {
+  Block,
   ExerciseId,
   IntervalPhase,
   Prescription,
@@ -37,6 +38,8 @@ export interface RestStep {
   id: string;
   durationSec: number;
   label: string;
+  /** Between two blocks: no timer to wait for, just the change of station (Force). */
+  transition?: boolean;
 }
 
 export interface IntervalStep {
@@ -59,6 +62,10 @@ export interface BuildOptions {
   restScale?: number;
   /** Adjust a prescription before steps are generated (e.g. pull-up roadmap stage). */
   override?: (p: Prescription) => Prescription;
+  /** Use these blocks instead of the variant's (Force sessions carry their own sets and RIR). */
+  blocks?: Block[];
+  /** No rest after the last set of a block, only an untimed change of station. */
+  transitions?: boolean;
 }
 
 export const BAD_DAY_RIR: Range = { min: 3, max: 3 };
@@ -76,7 +83,7 @@ export function plannedSets(p: Prescription, opts: Pick<BuildOptions, 'deload'>)
 }
 
 export function buildSteps(template: SessionTemplate, variantId: string | undefined, opts: BuildOptions): Step[] {
-  const variant = getVariant(template, variantId);
+  const blocks = opts.blocks ?? getVariant(template, variantId).blocks;
   const steps: Step[] = [];
   const scale = opts.restScale ?? 1;
   let restCounter = 0;
@@ -87,7 +94,7 @@ export function buildSteps(template: SessionTemplate, variantId: string | undefi
     label,
   });
 
-  variant.blocks.forEach((block, bi) => {
+  blocks.forEach((block, bi) => {
     switch (block.kind) {
       case 'warmup':
         steps.push({ kind: 'warmup', id: `warmup:${bi}`, ...pick(block, 'title', 'durationSec', 'checklist') });
@@ -107,6 +114,7 @@ export function buildSteps(template: SessionTemplate, variantId: string | undefi
             steps.push(rest(block.restSec, 'Rest'));
           });
         }
+        if (opts.transitions) steps[steps.length - 1] = { ...rest(0, 'Next block'), transition: true };
         break;
       }
       case 'rest-pause': {
@@ -159,6 +167,18 @@ export function normalizeRests(steps: Step[]): Step[] {
   }
   while (out.length && out[out.length - 1].kind === 'rest') out.pop();
   return out;
+}
+
+/**
+ * Leave out every set of a slot that is not logged yet, the current one included. Returns the step to go to:
+ * the next one still to do, or undefined when nothing is left.
+ */
+export function skipSlot(steps: Step[], index: number, slot: string, done: Record<string, true>): { steps: Step[]; next?: number } {
+  const skipped = (s: Step) => s.kind === 'work' && s.slot === slot && !done[s.id];
+  const kept = normalizeRests(steps.filter((s) => !skipped(s)));
+  const after = steps.slice(index).find((s) => s.kind === 'work' && !skipped(s) && !done[s.id]);
+  const at = after ? kept.findIndex((s) => s.id === after.id) : -1;
+  return { steps: kept, next: at >= 0 ? at : undefined };
 }
 
 /** Drop the remaining sets of a slot after `fromIndex` (for "2–3 sets" ranges or bailing on an exercise). */

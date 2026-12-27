@@ -9,7 +9,7 @@ import { suggestNext, warningsFor } from './schedule';
 import { isWorkPhase } from './rowing';
 import { backfillKcal, saveProfile } from '../hr/recorder';
 import { kcalKeytel } from '../hr/metrics';
-import { lastRestPauseSlot, prepareSession } from './session';
+import { lastRestPauseSlot, logSet, prepareSession } from './session';
 import { buildSteps, dropRemainingSets, estimateDurationSec, estimateWorkSec, type Step, type WorkStep } from './steps';
 
 const OPTS = { finisher: false, deload: false, badDay: false };
@@ -570,3 +570,16 @@ const V1_BACKUP = {
     },
   ],
 };
+
+describe('correcting a logged set', () => {
+  it('keeps its duration, heart rate and completion time', async () => {
+    const steps = buildSteps(getTemplate('A'), 'standard', { badDay: false, deload: false, finisher: true });
+    const step = steps.find((s): s is WorkStep => s.kind === 'work')!;
+    const runner = createRunner({ sessionId: 9901, templateId: 'A', variantId: 'standard', flags: { badDay: false, deload: false, finisher: true }, steps, plans: {}, now: Date.now() });
+    const first = await logSet(runner, step, { reps: 3, rir: 2, durationSec: 40, hr: { mean: 120, max: 130, end: 128 } });
+    await db.sets.update(first.id, { completedAt: 1000 });
+    const again = await logSet({ ...runner, done: { [step.id]: true } }, step, { reps: 4, rir: 1, durationSec: 3, hr: { mean: 90, max: 95, end: 92 } });
+    expect(again).toMatchObject({ reps: 4, rir: 1, durationSec: 40, completedAt: 1000, hr: { mean: 120 } });
+    await db.sets.delete(first.id);
+  });
+});

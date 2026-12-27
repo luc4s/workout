@@ -4,6 +4,7 @@ import { modelLabel } from '../../coach/client';
 import type { Review } from '../../coach/schema';
 import { useCoachConfig } from '../../coach/store';
 import { Note } from '../../components/controls';
+import { isForceVariant } from '../../data/force';
 import { db, type CoachStored, type SessionRecord, type SetRecord, type Settings } from '../../db/db';
 import type { SessionReview } from '../../logic/coach';
 import { ModelFooter, SuggestionList } from './parts';
@@ -77,7 +78,7 @@ export function CoachReviewCard(props: { session: SessionRecord; sets: SetRecord
           {review.volumeDelta && (
             <span>
               Volume <b className="num">{review.volumeDelta.reps >= 0 ? '+' : ''}{review.volumeDelta.reps} reps</b> ({review.volumeDelta.pct >= 0 ? '+' : ''}
-              {review.volumeDelta.pct}%) vs last {session.templateId}
+              {review.volumeDelta.pct}%) vs last {isForceVariant(session.variantId) ? 'time' : session.templateId}
             </span>
           )}
         </div>
@@ -143,7 +144,7 @@ export function CoachReviewCard(props: { session: SessionRecord; sets: SetRecord
       <SuggestionList
         suggestions={suggestions}
         scope="summary"
-        ctx={{ settings, templateId: session.templateId }}
+        ctx={{ settings, templateId: session.templateId, variantId: session.variantId }}
         source={(s) => (review.suggestions.includes(s) ? 'rules' : stored ? modelLabel(stored.model, stored.fallback) : undefined)}
       />
 

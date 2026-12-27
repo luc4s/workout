@@ -1,4 +1,4 @@
-import type { ExerciseId } from '../../data/types';
+import type { AnimatedExerciseId } from '../../data/exercises';
 import type { ExerciseAnimSpec } from '../spec';
 import { assistedPullup, dip, hangingLegRaise } from './bar';
 import { abWheelRollout, invertedRow, rowingStroke } from './core';
@@ -6,7 +6,7 @@ import { archerSquat, bulgarianSplitSquat, jointCircles, pistolSquat, stepUp } f
 import { pullup } from './pullup';
 import { archerPushup, deficitPushup, pikePushup, pushup } from './pushups';
 
-export const ANIM_SPECS: Record<ExerciseId, ExerciseAnimSpec> = {
+export const ANIM_SPECS: Record<AnimatedExerciseId, ExerciseAnimSpec> = {
   pullup,
   'assisted-pullup': assistedPullup,
   dip,

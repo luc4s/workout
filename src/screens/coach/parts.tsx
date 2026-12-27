@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { applySuggestion, canApply, suggestionId, suggestionLabel, type ApplyContext, type ApplyScope } from '../../coach/apply';
+import { applySuggestion, canApply, followsForce, suggestionId, suggestionLabel, type ApplyContext, type ApplyScope } from '../../coach/apply';
 import { modelLabel } from '../../coach/client';
 import type { CoachSuggestion } from '../../logic/coach';
 
@@ -53,7 +53,7 @@ export function SuggestionList(props: {
   const navigate = useNavigate();
   const [done, setDone] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<string>();
-  const list = dedupe(props.suggestions).filter((s) => canApply(s, props.scope, props.ctx.state));
+  const list = dedupe(props.suggestions).filter((s) => canApply(s, props.scope, props.ctx.state, followsForce(props.scope, props.ctx)));
   if (!list.length) return null;
   return (
     <div className="stack tight">

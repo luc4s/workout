@@ -94,6 +94,24 @@ backups. Every change must keep that data working with **no migration step**:
   in the optional `SessionRecord.rower` (plus `Settings.rowerName` / `rowerAutoStart`), sessions
   without a console render as before. The scan tool only reads; it never stores or sends anything.
 
+## Force plan
+
+- `src/data/force.ts` shares slot keys (`A.pullup`, `B.row`…) with the original program but not rep
+  ranges: resolve a logged slot with `prescriptionFor(slot, variantId)` and a running one with
+  `rxInSession(state, slot)`; `PRESCRIPTIONS` keeps the original definition. Force variants carry
+  `plan: 'force'` and never appear in `visibleVariants`.
+- The two programs never feed each other's progression: Force history is read from the logs
+  (`exposuresOf`), never from `settings.variations` / `loads`, and never writes them; original-program
+  history excludes Force sessions. The only link is the first Force session's starting setting.
+- Order of the decisions in `planMovement` is the spec's: too hard, incomplete, two successes, room to
+  spare. Unknown stays unknown (no RIR inferred, no zero for a missing field).
+- `composeForce` never exceeds `WEEKLY_SETS` and nothing crosses Monday. The written sessions are used
+  while a week has a single length.
+- A running session stores its own `prescriptions` and `force` block, so later rule changes don't
+  alter it. All new fields are optional.
+- Force wording never asks to go closer to failure, hurry, add sets or catch up; `setFeedback`,
+  `sessionReview` and the system prompt follow that.
+
 ## Checks
 
 ```sh

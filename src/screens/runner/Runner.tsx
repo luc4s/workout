@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
-import { getTemplate, targetMinOf } from '../../data/program';
+import { getTemplate, sessionName, targetMinOf } from '../../data/program';
 import { getRunner, getSettings, saveRunner } from '../../db/db';
 import { Sheet } from '../../components/controls';
 import { IconClose, IconExpand, IconNext, IconPause, IconPlay, IconPrev, IconShrink } from '../../components/icons';
@@ -95,7 +95,7 @@ function RunnerInner({ initial }: { initial: RunnerState }) {
           <IconClose />
         </button>
         <div className="runner-title">
-          <div className="name">{template.name}</div>
+          <div className="name">{sessionName(state.templateId, state.variantId)}</div>
           <div className="meta num">
             <span className={over ? 'over' : ''}>
               {formatClock(sessionElapsedMs(state, now) / 1000)} / {targetMin}:00
@@ -140,7 +140,9 @@ function RunnerInner({ initial }: { initial: RunnerState }) {
       </header>
 
       {over && step.kind !== 'interval' && (
-        <div className="runner-banner">Past {targetMin} min — tighten transitions or drop the finisher, never the primary strength work.</div>
+        <div className="runner-banner">
+          {state.force ? `Past ${targetMin} min. No rush: leave out what is left, or finish it calmly.` : `Past ${targetMin} min — tighten transitions or drop the finisher, never the primary strength work.`}
+        </div>
       )}
       {paused && (
         <button className="runner-banner paused-banner" onClick={() => dispatch({ type: 'resume', now: Date.now() })}>

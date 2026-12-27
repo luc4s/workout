@@ -1,3 +1,4 @@
+import { FORCE_PRESCRIPTIONS, forceVariants, isForceVariant } from './force';
 import type { IntervalPhase, Prescription, SessionTemplate, SessionVariant, TemplateId, Variation } from './types';
 
 const PUSHUP_VARIATIONS: Variation[] = [
@@ -146,6 +147,7 @@ export const TEMPLATES: SessionTemplate[] = [
           },
         ],
       },
+      ...forceVariants('A'),
     ],
   },
   {
@@ -192,6 +194,7 @@ export const TEMPLATES: SessionTemplate[] = [
           },
         ],
       },
+      ...forceVariants('micro'),
     ],
   },
   {
@@ -363,6 +366,7 @@ export const TEMPLATES: SessionTemplate[] = [
           },
         ],
       },
+      ...forceVariants('B'),
     ],
   },
   {
@@ -549,9 +553,15 @@ export function getVariant(template: SessionTemplate, variantId?: string) {
   return template.variants.find((v) => v.id === variantId) ?? template.variants[0];
 }
 
-/** Variants offered on the setup screen (legacy ones are kept only to resolve stored sessions). */
+/** Variants of the original program offered on the setup screen (legacy ones only resolve stored sessions; Force has its own screens). */
 export function visibleVariants(template: SessionTemplate): SessionVariant[] {
-  return template.variants.filter((v) => !v.hidden);
+  return template.variants.filter((v) => !v.hidden && !v.plan);
+}
+
+/** Full name of a session, e.g. "Session A — Strength" or "Force A · 45 min". */
+export function sessionName(templateId: TemplateId, variantId?: string): string {
+  const t = getTemplate(templateId);
+  return getVariant(t, variantId).title ?? t.name;
 }
 
 /** Target length in minutes: the variant's own when it has one, else the template's. */
@@ -571,14 +581,25 @@ export function restPauseOptions(templateId: TemplateId, variantId?: string): Pr
   return block?.kind === 'rest-pause' ? block.exercises : [];
 }
 
-/** All prescriptions across the program, by slot key. */
-export const PRESCRIPTIONS: Record<string, Prescription> = Object.fromEntries(
+const ORIGINAL_PRESCRIPTIONS: Record<string, Prescription> = Object.fromEntries(
   TEMPLATES.flatMap((t) =>
-    t.variants.flatMap((v) =>
-      v.blocks.flatMap((b) => (b.kind === 'pair' || b.kind === 'rest-pause' ? b.exercises : [])),
-    ),
+    t.variants.filter((v) => !v.plan).flatMap((v) => v.blocks.flatMap((b) => (b.kind === 'pair' || b.kind === 'rest-pause' ? b.exercises : []))),
   ).map((p) => [p.key, p]),
 );
+
+/** Slots of the original program (Force adds its own). */
+export const ORIGINAL_SLOTS: string[] = Object.keys(ORIGINAL_PRESCRIPTIONS);
+
+/**
+ * All prescriptions by slot key. Where the original program and Force share a slot (`A.pullup`, `B.row`…) this is
+ * the original one, so old logs keep their meaning; Force sessions go through `prescriptionFor`.
+ */
+export const PRESCRIPTIONS: Record<string, Prescription> = { ...ORIGINAL_PRESCRIPTIONS, ...FORCE_PRESCRIPTIONS, ...ORIGINAL_PRESCRIPTIONS };
+
+/** The prescription a set was logged under: the session's variant decides between Force and the original program. */
+export function prescriptionFor(slot: string, variantId?: string): Prescription | undefined {
+  return (isForceVariant(variantId) ? FORCE_PRESCRIPTIONS[slot] : undefined) ?? PRESCRIPTIONS[slot];
+}
 
 export function templateOfKey(key: string): TemplateId {
   const prefix = key.split('.')[0];

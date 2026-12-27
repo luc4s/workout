@@ -184,17 +184,6 @@
   line-height: 1;
 }
 
-.rir-row {
-  display: grid;
-  grid-template-columns: repeat(5, 1fr);
-  gap: 6px;
-}
-
-.rir-row .chip {
-  min-height: 44px;
-  font-size: 18px;
-}
-
 /* ---------- target vs. last time ---------- */
 
 .set-goals {
@@ -275,11 +264,6 @@
   color: var(--text);
   background: var(--surface-3);
   outline: 1px solid var(--border);
-}
-
-.rir-row .chip.in-target:not(.on) {
-  border-style: dashed;
-  border-color: var(--accent);
 }
 
 /* ---------- heart rate ---------- */
@@ -874,10 +858,6 @@
   .runner .stepper .hint {
     min-height: 13px;
   }
-  .rir-row .chip {
-    min-height: 40px;
-    font-size: 17px;
-  }
   .runner .btn.huge {
     min-height: 52px;
     font-size: 18px;
@@ -1114,4 +1094,62 @@
   border-radius: var(--radius);
   background: var(--surface);
   box-shadow: var(--shadow);
+}
+
+/* Reps, load and reps in reserve: the same buttons on every set. Two columns; `wide` spans both. */
+.entry {
+  --entry-btn-h: 84px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px 12px;
+}
+
+.entry .wide {
+  grid-column: 1 / -1;
+}
+
+.runner .entry .label,
+.runner .entry .hint {
+  white-space: nowrap;
+}
+
+.runner .entry .controls {
+  max-width: none;
+  grid-template-columns: 64px 1fr 64px;
+}
+
+.runner .entry button {
+  height: var(--entry-btn-h);
+  font-size: 34px;
+}
+
+.runner .entry .value {
+  font-size: 36px;
+}
+
+.runner .entry .value.long {
+  font-size: 24px;
+}
+
+.set-extras {
+  display: flex;
+  gap: 8px;
+}
+
+.set-extras .chip {
+  flex: 1;
+  min-height: 44px;
+  padding: 4px 8px;
+  font-size: 15px;
+  white-space: nowrap;
+}
+
+@media (max-height: 760px) and (orientation: landscape) {
+  .entry {
+    --entry-btn-h: 72px;
+    gap: 6px 12px;
+  }
+  .set-extras .chip {
+    min-height: 40px;
+  }
 }

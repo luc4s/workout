@@ -1,13 +1,15 @@
 import { useMemo } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { Link, useNavigate } from 'react-router-dom';
-import { getTemplate, TEMPLATES, WEEK_PLAN } from '../data/program';
-import { db, DEFAULT_SETTINGS, type Settings } from '../db/db';
+import { isForceVariant } from '../data/force';
+import { getTemplate, sessionName, TEMPLATES, WEEK_PLAN } from '../data/program';
+import { db, DEFAULT_SETTINGS, saveSettings, type Settings } from '../db/db';
 import { IconCheck, IconPlay } from '../components/icons';
 import { labelOf, relativeDay, sessionsInWeek, weekStart } from '../logic/schedule';
 import type { RunnerState } from '../logic/runner';
 import { CoachCard } from './coach/CoachCard';
 import { AnalysisCard } from './coach/AnalysisCard';
+import { ForceWeekCard } from './force/ForceWeekCard';
 
 const DAY = 24 * 3600 * 1000;
 
@@ -39,7 +41,7 @@ export default function Home() {
         <div className="card row wrap" style={{ borderColor: 'var(--accent)' }}>
           <div className="stack tight" style={{ flex: 1, minWidth: 240 }}>
             <span className="badge accent">In progress</span>
-            <h2>{getTemplate(runner.templateId).name}</h2>
+            <h2>{sessionName(runner.templateId, runner.variantId)}</h2>
             <div className="muted">
               Started {new Date(runner.startedAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })} · step {runner.index + 1} of{' '}
               {runner.steps.length}
@@ -51,9 +53,29 @@ export default function Home() {
         </div>
       )}
 
+      {settings.program === undefined && (
+        <div className="card row wrap">
+          <div className="stack tight" style={{ flex: 1, minWidth: 240 }}>
+            <h3>New: the Force plan</h3>
+            <div className="muted">General strength as 3 × 30 or 2 × 45 min a week. After each session the next one can be 30 or 45 min and adapts to what is left. Your current program and logs stay.</div>
+          </div>
+          <div className="row">
+            <button className="btn ghost" onClick={() => saveSettings({ program: 'standard' })}>
+              Not now
+            </button>
+            <button className="btn primary" onClick={() => navigate('/week')}>
+              Choose a week
+            </button>
+          </div>
+        </div>
+      )}
+
       <div className="grid grid-2">
         <CoachCard sessions={sessions} sets={sets} settings={settings} busy={!!runner} />
 
+        {settings.program === 'force' ? (
+          <ForceWeekCard sessions={sessions} sets={sets} settings={settings} />
+        ) : (
         <div className="card stack">
           <div className="section-title">This week</div>
           <div className="stack tight">
@@ -99,14 +121,15 @@ export default function Home() {
             Days can shift freely — workout / rest / workout; never the two full sessions back-to-back.
           </div>
         </div>
+        )}
       </div>
 
       <AnalysisCard sessions={sessions} sets={sets} settings={settings} />
 
-      <div className="section-title">Start any session</div>
+      <div className="section-title">{settings.program === 'force' ? 'Rowing and the original program' : 'Start any session'}</div>
       <div className="grid grid-4">
         {TEMPLATES.map((t) => {
-          const last = done.filter((s) => s.templateId === t.id).sort((a, b) => b.startedAt - a.startedAt)[0];
+          const last = done.filter((s) => s.templateId === t.id && !isForceVariant(s.variantId)).sort((a, b) => b.startedAt - a.startedAt)[0];
           return (
             <Link key={t.id} to={`/setup/${t.id}`} className="card card-link stack tight" aria-disabled={!!runner}>
               <h3>{t.name}</h3>

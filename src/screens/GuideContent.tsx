@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { AnimPlayer, useAnimMeta } from '../anim3d/AnimPlayer';
-import { EXERCISES } from '../data/exercises';
+import { EXERCISES, hasAnimation } from '../data/exercises';
 import type { ExerciseId } from '../data/types';
 
 /** Technique guide: animation with mistake demos, cues, steps and sources. */
@@ -36,7 +36,7 @@ export function GuideContent({ exerciseId, compact }: { exerciseId: ExerciseId; 
             {fault && <div className="muted">{fault.title}. Highlighted in red.</div>}
           </div>
         )}
-        <div className="faint">Drag to rotate · double-tap to reset the view.</div>
+        {hasAnimation(exerciseId) && <div className="faint">Drag to rotate · double-tap to reset the view.</div>}
       </div>
 
       <div className="stack">

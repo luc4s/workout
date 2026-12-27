@@ -14,7 +14,8 @@ export type ExerciseId =
   | 'step-up'
   | 'pike-pushup'
   | 'hanging-leg-raise'
-  | 'rowing-stroke';
+  | 'rowing-stroke'
+  | 'single-leg-rdl';
 
 export interface ExerciseGuide {
   id: ExerciseId;
@@ -144,6 +145,10 @@ export interface SessionVariant {
   hard?: boolean;
   /** Kept only so stored sessions and a saved runner still resolve; not offered any more. */
   hidden?: boolean;
+  /** Belongs to another plan than the original program: offered by that plan's screens, not in the variant lists. */
+  plan?: 'force';
+  /** Full session name, when the template's does not fit (Force sessions). */
+  title?: string;
   references?: string[];
 }
 

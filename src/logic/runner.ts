@@ -1,9 +1,10 @@
 import { PRESCRIPTIONS } from '../data/program';
-import type { TemplateId } from '../data/types';
-import type { SessionFlags } from '../db/db';
+import { FORCE_EASY_RIR, movementOf } from '../data/force';
+import type { Prescription, TemplateId } from '../data/types';
+import type { ForceSession, SessionFlags, SkipReason } from '../db/db';
 import type { CoachSuggestion, SetFeedback } from './coach';
 import { badDaySuggestion, type Suggestion } from './progression';
-import { BAD_DAY_RIR, dropOptionalSteps, dropRemainingSets, swapRestPause, type Step, type WorkStep } from './steps';
+import { BAD_DAY_RIR, dropOptionalSteps, dropRemainingSets, skipSlot, swapRestPause, type Step, type WorkStep } from './steps';
 
 export interface LastTime {
   at: number;
@@ -18,6 +19,7 @@ export interface SlotPlan {
   variationId?: string;
   loadKg?: number;
   assistance?: string;
+  carry?: 'held' | 'backpack';
 }
 
 /** Coach feedback for one logged set: the instant rule verdict and, when it arrives, Claude's note. */
@@ -59,6 +61,10 @@ export interface RunnerState {
   coach?: RunnerCoach;
   /** Pauses since the current step was (re)started: wall-clock start and length (absent on older runners). */
   pauses?: { at: number; ms: number }[];
+  /** Force sessions: this session's own prescriptions by slot (absent = the original program's). */
+  prescriptions?: Record<string, Prescription>;
+  /** Force sessions: how the session was built, and what was left out so far. */
+  force?: ForceSession;
 }
 
 export type RunnerAction =
@@ -69,7 +75,11 @@ export type RunnerAction =
   | { type: 'resume'; now: number }
   | { type: 'adjustRest'; deltaSec: number }
   | { type: 'complete'; stepId: string; now: number }
-  | { type: 'dropRemaining'; slot: string }
+  | { type: 'dropRemaining'; slot: string; reason?: SkipReason }
+  /** Leave out the current and remaining sets of a slot (Force). */
+  | { type: 'skipSlot'; slot: string; reason: SkipReason; now: number }
+  /** Do the sets still to come as another movement, same count (pull-ups ↔ assisted pull-ups, Force). */
+  | { type: 'swapSlot'; from: string; to: Prescription; plan: SlotPlan; message: string }
   | { type: 'swapRestPause'; slot: string }
   | { type: 'plan'; slot: string; plan: SlotPlan }
   | { type: 'check'; key: string; value: boolean }
@@ -88,6 +98,8 @@ export function createRunner(init: {
   plans: Record<string, SlotPlan>;
   suggestions?: Record<string, Suggestion>;
   lastTime?: Record<string, LastTime>;
+  prescriptions?: Record<string, Prescription>;
+  force?: ForceSession;
   now: number;
 }): RunnerState {
   return {
@@ -112,6 +124,13 @@ function withSteps(state: RunnerState, steps: Step[]): RunnerState {
   if (steps === state.steps) return state;
   const index = Math.max(0, Math.min(steps.length - 1, state.index));
   return { ...state, steps, index };
+}
+
+/** Remember why sets were left out, so the progression neither rewards nor punishes a lack of time. */
+function noteSkip(state: RunnerState, slot: string, reason?: SkipReason): RunnerState {
+  const m = movementOf(slot);
+  if (!state.force || !m || !reason) return state;
+  return { ...state, force: { ...state.force, skipped: { ...state.force.skipped, [m]: reason } } };
 }
 
 function moveTo(state: RunnerState, index: number, now: number): RunnerState {
@@ -156,7 +175,38 @@ export function runnerReducer(state: RunnerState, action: RunnerAction): RunnerS
       return isCurrent && state.index < state.steps.length - 1 ? moveTo(next, state.index + 1, action.now) : next;
     }
     case 'dropRemaining':
-      return withSteps(state, dropRemainingSets(state.steps, state.index, action.slot));
+      return withSteps(noteSkip(state, action.slot, action.reason), dropRemainingSets(state.steps, state.index, action.slot));
+    case 'skipSlot': {
+      const { steps, next } = skipSlot(state.steps, state.index, action.slot, state.done);
+      if (steps.length === state.steps.length || !steps.length) return state;
+      return {
+        ...noteSkip(state, action.slot, action.reason),
+        steps,
+        index: next ?? steps.length - 1,
+        stepStartedAt: action.now,
+        restExtraSec: 0,
+        ...(state.pausedAt !== undefined ? { pausedAt: action.now } : {}),
+      };
+    }
+    case 'swapSlot': {
+      const { from, to } = action;
+      const move = (s: Step): s is WorkStep => s.kind === 'work' && s.slot === from && !state.done[s.id];
+      if (from === to.key || !state.steps.some(move)) return state;
+      const steps = state.steps.map((s) =>
+        move(s) ? { ...s, id: `${to.key}#${s.setNumber}`, slot: to.key, exerciseId: to.exerciseId, name: to.name, notes: to.notes, hint: to.hint, reps: to.reps } : s,
+      );
+      const planned = state.steps.filter((s) => s.kind === 'work' && s.slot === from).length;
+      return {
+        ...state,
+        steps,
+        prescriptions: { ...state.prescriptions, [to.key]: to },
+        plans: { ...state.plans, [to.key]: action.plan },
+        suggestions: {
+          ...state.suggestions,
+          [to.key]: { slot: to.key, kind: 'changed', plan: action.plan, repsTarget: Array.from({ length: Math.max(planned, ...steps.filter((s) => s.kind === 'work' && s.slot === to.key).map((s) => (s as WorkStep).setNumber)) }, () => to.reps.min), message: action.message },
+        },
+      };
+    }
     case 'swapRestPause': {
       // Only before the first mini-set is logged.
       const p = PRESCRIPTIONS[action.slot];
@@ -181,7 +231,7 @@ export function runnerReducer(state: RunnerState, action: RunnerAction): RunnerS
     case 'setFlags': {
       let next: RunnerState = { ...state, flags: { ...state.flags, ...action.flags } };
       if (action.flags.badDay && !state.flags.badDay) {
-        const steps = state.steps.map((s) => (s.kind === 'work' && !s.restPause && !state.done[s.id] ? { ...s, rir: BAD_DAY_RIR } : s));
+        const steps = state.steps.map((s) => (s.kind === 'work' && !s.restPause && !state.done[s.id] ? { ...s, rir: state.force ? FORCE_EASY_RIR : BAD_DAY_RIR } : s));
         const suggestions = { ...state.suggestions };
         for (const slot of Object.keys(suggestions)) {
           const first = steps.find((s): s is WorkStep => s.kind === 'work' && s.slot === slot && !s.restPause);

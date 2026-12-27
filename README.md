@@ -16,11 +16,14 @@ animated technique guides.
   allowing for the HR lag of hard intervals. The coach picks the workout (hard ones alternate, the
   Z2 session when a hard one is unsafe) and warns when a hard one lands before Session A or would
   be the third of the week.
+- **Force plan** — a second strength program (3 × 30 or 2 × 45 min a week) whose sessions adapt to
+  what you have already done that week (see *Force plan* below).
 - **Weight checklist** — before each session, lists the weight to prepare for every weighted
   exercise (from your last session plus any suggested increase); adjust it with +/− using your
   weight increment (Settings).
-- **Logging** — reps (per leg for split squats / pistols), added load, RIR (a required tap: no
-  default, so the number is yours), variation.
+- **Logging** — reps (per leg for split squats / pistols), added load and RIR on − / + controls with
+  the same button size on every set, plus variation. RIR starts empty and has to be set (no default, so
+  the number is yours); the first tap goes to the low (−) or high (+) end of the target.
   Past sessions can be edited in History, including the variation (for one set or all sets of
   that exercise in the session).
 - **Variations** — every exercise with options (push-up, pistol / archer squat, row, …) has a
@@ -151,7 +154,8 @@ How the runner holds to that, in `src/screens/runner/runner.css`:
   clipping. At 960 × 600 with both devices connected: ring 80px, readings 63px, targets and the
   next block 25px, the game status and pacer 18–19px.
 - `@media (max-height: 760px) and (orientation: landscape)` tightens the logging panel. The
-  case that needs it is the weighted split squat — two rep steppers *plus* a load stepper.
+  case that needs it is the weighted split squat with last session's strip — two rep steppers *plus*
+  load and RIR. The button height is one variable for all of them (`--entry-btn-h` on `.entry`).
 - Portrait stacks the two columns and goes back to scrolling.
 
 Sizes elsewhere come from the scale in `src/styles/global.css` (15px base, `--tap: 48px`,
@@ -160,6 +164,38 @@ Sizes elsewhere come from the scale in `src/styles/global.css` (15px base, `--ta
 To check a change actually fits, drive a headless Chrome through a session rather than eyeballing
 the browser at desktop size — `document.querySelector('.runner-body')` should report
 `scrollHeight === clientHeight` on every step at 960 × 600.
+
+## Force plan
+
+General strength in 90 min a week, 2–3 reps in reserve on every normal set. It sits next to the
+original program: pick it on Today, or in Settings → *Strength plan*, and switch back any time.
+Rowing is unaffected. Data in `src/data/force.ts`, logic in `src/logic/force.ts` (progression) and
+`src/logic/forceWeek.ts` (week, spacing, adaptive sessions).
+
+- **Week** (`/week`) — 3 × 30 (Mon A, Wed midweek, Fri B) or 2 × 45 (Mon A, Thu B), editable days,
+  sessions can be moved or skipped, up to two weeks ahead. 28 working sets either way. Once a strength session has
+  started, a new format applies from the next Monday, and the screen says which date. Sessions
+  without a free day between them (across weeks too) get a warning and a suggested day.
+- **30 or 45 min, any day** — the length of each session is a tap on Today or on the setup screen.
+  As long as the week is all-30 or all-45 you get the sessions as written. As soon as lengths are mixed, the session
+  is composed from what is left of the 28 sets: pull-ups first, then the movements with the largest
+  share still to do, then those done latest (most tired) or skipped last time. A 45 on Monday
+  followed by a 30 gives exactly the written midweek session. Never more than the weekly sets per
+  movement, at most 10 sets in a 30 and 14 in a 45. The reasons are listed before you start.
+- **Monday resets the count.** Nothing is carried over or caught up. Load and rep progression continue.
+- **Sets from the original program** in the same week count for the same pattern (push-ups as dips,
+  pistols as split squats, leg raises as ab wheel).
+- **Progression** — per movement, shared by both formats, with separate references for a push done
+  first or after another push. Two full sessions at the top with 2+ RIR → one smallest step, which
+  you can decline. 3+ RIR → one rep. 0–1 RIR, broken form or a missed minimum → one rep less or a
+  lighter setting. Skipped sets, an unknown RIR (*RIR unsure*) and a missing leg change nothing. The first
+  two single-leg RDL sessions are one easy set per leg.
+- **In session** — *Leave out* asks why: not enough time (neutral) or form / fatigue (counts as too
+  hard). Pull-ups can switch to assisted for the sets left. No timer between blocks.
+- **Six-week review** — Progress compares first sets at the same setting and similar RIR.
+- The single-leg RDL has a written guide but **no 3D animation yet** (`NO_ANIMATION` in
+  `src/data/exercises.ts`).
+- The estimated minutes are paper estimates (rep tempo, timers, a fixed block change), not timings.
 
 ## Coach
 
@@ -316,6 +352,8 @@ vendor decoder. Pairing works only while the app is on screen; wake the console 
   `schedule.ts`, `session.ts` (DB orchestration), `targets.ts` (rep target / load for a step),
   `coach.ts` (rule-based coach), `rowing.ts` (phase targets, pace, per-phase HR / rower reports),
   `rowgame.ts` (score, combo, medals, ghost, bests, streaks, badges); `src/audio/cues.ts` (sound cues)
+- `src/data/force.ts`, `src/logic/force.ts`, `src/logic/forceWeek.ts` — the Force plan (data, progression, week and
+  adaptive sessions); `src/screens/force/` — week planner, setup, Today and Progress cards
 - `src/rower/` — rowing machine: `ble.ts` (Web Bluetooth FTMS client, Rower Data parser, scan tool),
   `recorder.ts` (1 Hz recording, summary), `useRower.ts`; `src/screens/rower/` — settings card,
   runner badge, summary card
