@@ -1,14 +1,14 @@
 // Prints joint positions and contact errors for an exercise at a few times.
 // npx vite-node dev/probe.ts <id> [clip] [t...]
 import { Box3, Mesh, Vector3 } from 'three';
-import type { ExerciseId } from '../src/data/types';
+import type { AnimatedExerciseId } from '../src/data/exercises';
 import { ANIM_SPECS } from '../src/anim3d/exercises';
 import { sampleClip } from '../src/anim3d/pose';
 import { applyPose, GRIP_LOCAL, worldOf } from '../src/anim3d/rig';
 import { buildScene } from '../src/anim3d/scene';
 
 const [id, clipName = 'main', ...ts] = process.argv.slice(2);
-const spec = ANIM_SPECS[id as ExerciseId]!;
+const spec = ANIM_SPECS[id as AnimatedExerciseId]!;
 const clip = clipName === 'main' ? spec.clip : spec.faults.find((f) => f.id === clipName)!.clip;
 const built = buildScene(spec.props);
 const times = ts.length ? ts.map(Number) : clip.keys.map((k) => k.at);

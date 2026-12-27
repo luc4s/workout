@@ -2,7 +2,8 @@
  * The system prompt is built once from the program data so it never drifts from program.ts, and it
  * contains nothing per-user or per-day: it is sent with a cache breakpoint and reused across calls.
  */
-import { PRESCRIPTIONS, PULLUP_ROADMAP, TEMPLATES, visibleVariants } from '../data/program';
+import { FORCE_FORMATS, FORCE_PRESCRIPTIONS, FORCE_RULES, FORCE_SUMMARY, MOVEMENT_NAMES, MOVEMENTS, WEEKLY_SETS } from '../data/force';
+import { ORIGINAL_SLOTS, PRESCRIPTIONS, PULLUP_ROADMAP, TEMPLATES, visibleVariants } from '../data/program';
 import { isWorkPhase, spanText } from '../logic/rowing';
 import { PROGRAM_SUMMARY, PULLUP_ROADMAP_TEXT, ROWING_NOTE, RULES, SCHEDULE_NOTE } from '../data/rules';
 import { rangeText } from '../logic/progression';
@@ -11,7 +12,7 @@ import { isOptionalSlot } from '../logic/steps';
 function slotCatalog(): string {
   const lines: string[] = [];
   for (const t of TEMPLATES) {
-    const slots = Object.values(PRESCRIPTIONS).filter((p) => (p.key.startsWith('M.') ? t.id === 'micro' : p.key.startsWith(`${t.id}.`)));
+    const slots = ORIGINAL_SLOTS.map((k) => PRESCRIPTIONS[k]).filter((p) => (p.key.startsWith('M.') ? t.id === 'micro' : p.key.startsWith(`${t.id}.`)));
     if (!slots.length) continue;
     lines.push(`${t.name} (${t.targetMin} min target, ${t.rirLabel})`);
     for (const p of slots) {
@@ -26,6 +27,22 @@ function slotCatalog(): string {
   }
   lines.push('Pull-up roadmap stages (A.pullup follows the stage in the athlete settings): ' + PULLUP_ROADMAP.map((s, i) => `${i}: ${s.label}`).join('; '));
   return lines.join('\n');
+}
+
+/** Force slots are the same seven movements under each session's prefix, so one line per movement is enough. */
+function forceCatalog(): string {
+  const lines = [...MOVEMENTS, 'apullup'].map((m) => {
+    const p = FORCE_PRESCRIPTIONS[`A.${m}`];
+    const parts = [`A.${m} / M.${m} / B.${m}`, p.name, `${rangeText(p.reps)} reps${p.perSide ? ' per leg' : ''}`];
+    if (p.loadable) parts.push('loadable');
+    if (p.variations && p.variations.length > 1) parts.push(`variations easiest→hardest: ${p.variations.map((v) => v.id).join(' | ')}`);
+    return `  ${parts.join(' · ')}`;
+  });
+  return [
+    ...lines,
+    `Weekly sets: ${MOVEMENTS.map((m) => `${MOVEMENT_NAMES[m]} ${WEEKLY_SETS[m]}`).join(', ')}.`,
+    `Formats: ${Object.values(FORCE_FORMATS).map((f) => `${f.name} (sessions ${f.sessions.join(', ')})`).join('; ')}. Variant ids starting with "force" belong to this plan; "-adaptive" ones are built from what is left of the week.`,
+  ].join('\n');
 }
 
 function rowingCatalog(): string {
@@ -59,6 +76,12 @@ ${rowingCatalog()}
 
 EXERCISE SLOTS (key · name · sets × reps · RIR · flags · variations by id)
 ${slotCatalog()}
+
+FORCE PLAN (a second strength plan; it applies when athlete.program is "force" or a session's variant starts with "force")
+${FORCE_SUMMARY}
+${FORCE_RULES.map((r) => `- ${r.title}: ${r.body}`).join('\n')}
+${forceCatalog()}
+In Force the rules above replace the original program's on effort, volume and progression: never suggest going closer to failure, adding sets, shortening rests, rushing, making up missed work or carrying it to another week. athlete.variations, athlete.loads and the pull-up roadmap belong to the original program only. Of the suggestions below, only deload (a reduced week), bad-day, rest and switch-session to row apply between sessions; during a session also drop-sets, load and variation. week.force holds the week: sets done and left per movement.
 
 HOW TO COACH
 - The "rules" object in the user message is the rule engine's verdict for this moment. Never contradict it on targets, loads, RIR or the schedule. If you disagree, propose a suggestion from the allowed list; the athlete accepts it with one tap and nothing changes otherwise.

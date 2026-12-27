@@ -1206,4 +1206,48 @@ export const EXERCISES: Record<ExerciseId, ExerciseGuide> = {
       },
     ],
   },
+  'single-leg-rdl': {
+    id: 'single-leg-rdl',
+    name: 'Single-leg Romanian deadlift',
+    summary:
+      'Hip extension on one leg. Hamstrings and glutes do the work, while the stabilisers of the pelvis and trunk keep everything in line.',
+    muscles: {
+      primary: ['Hamstrings', 'Gluteus maximus'],
+      secondary: ['Hip stabilisers', 'Trunk', 'Spinal erectors'],
+    },
+    equipment: ['Fixed support', 'Hand-held load or fitted backpack'],
+    setup: [
+      'To work the left leg, rest the fingers of the left hand on a stable support and hold the load in the right hand. Swap for the right leg.',
+      'Keep the whole foot on the floor, the knee soft and the pelvis square.',
+    ],
+    execution: [
+      'Breathe in, brace and push the hip of the standing leg back. The trunk tips forward as the free leg travels back.',
+      'Keep the load close to the leg and the knee slightly bent at an almost constant angle.',
+      'Stop when the hamstrings are tight, before the back has to round or the pelvis turn. Touching the floor is not required.',
+      'Push the foot into the floor and bring the hip forward to stand up. Breathe out on the way up. Finish tall, without arching.',
+    ],
+    cues: ['Push the hip back, soft knee', 'Hips square to the floor', 'Long arm, load close to the leg', "Light support, don't pull"],
+    mistakes: [
+      { title: 'Knee travels far forward', fix: 'Push the hip back instead.' },
+      { title: 'Free hip opens up', fix: 'Shorten the range.' },
+      { title: 'Balance is the limit', fix: 'Keep a fixed support.' },
+      { title: 'Back rounds', fix: 'Stop the descent earlier.' },
+    ],
+    breathing: 'Breathe in and brace before the descent; breathe out on the way up.',
+    regressions: ['Supported, no load', 'Shorter range'],
+    progressions: ['Supported, loaded', 'Free-standing, loaded (optional: keep the support if it lets you load more)'],
+    sources: [
+      { title: 'ACE, single-leg Romanian deadlift technique', url: 'https://www.acefitness.org/resources/everyone/exercise-library/329/single-leg-romanian-deadlift/' },
+      { title: 'ACE, loaded variation', url: 'https://www.acefitness.org/resources/everyone/blog/4976/become-a-better-runner-with-these-moves/' },
+      { title: 'Study on load position in the single-leg RDL', url: 'https://pmc.ncbi.nlm.nih.gov/articles/PMC10716453/' },
+    ],
+  },
 };
+
+/** Guides without a 3D animation yet: screens show the written guide instead of a wrong movement. */
+export const NO_ANIMATION = ['single-leg-rdl'] as const satisfies readonly ExerciseId[];
+export type AnimatedExerciseId = Exclude<ExerciseId, (typeof NO_ANIMATION)[number]>;
+
+export function hasAnimation(id: ExerciseId): id is AnimatedExerciseId {
+  return !(NO_ANIMATION as readonly ExerciseId[]).includes(id);
+}

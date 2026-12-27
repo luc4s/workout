@@ -1,15 +1,14 @@
 import { Box3, Mesh, Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
-import { EXERCISES } from '../data/exercises';
-import type { ExerciseId } from '../data/types';
+import { EXERCISES, hasAnimation, type AnimatedExerciseId } from '../data/exercises';
 import { buildExercise } from './build';
 import { ANIM_SPECS } from './exercises';
 import { sampleClip, type ClipSpec } from './pose';
 import { applyPose, GRIP_LOCAL, worldOf } from './rig';
 import { buildScene } from './scene';
 
-const ids = Object.keys(EXERCISES) as ExerciseId[];
-const clipsOf = (id: ExerciseId): [string, ClipSpec][] => [
+const ids = Object.values(EXERCISES).map((e) => e.id).filter(hasAnimation);
+const clipsOf = (id: AnimatedExerciseId): [string, ClipSpec][] => [
   ['main', ANIM_SPECS[id].clip],
   ...ANIM_SPECS[id].faults.map((f): [string, ClipSpec] => [`fault:${f.id}`, f.clip]),
 ];
@@ -18,7 +17,7 @@ const samples = (clip: ClipSpec) => Array.from({ length: 40 }, (_, i) => (clip.d
 const xAngle = (q: { x: number; w: number }) => (2 * Math.atan2(q.x, q.w) * 180) / Math.PI;
 
 describe('3D animations', () => {
-  it('every exercise in the guide has an animation', () => {
+  it('every exercise in the guide has an animation, except those declared without one', () => {
     expect(Object.keys(ANIM_SPECS).sort()).toEqual([...ids].sort());
   });
 

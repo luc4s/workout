@@ -1,12 +1,17 @@
+import { useLiveQuery } from 'dexie-react-hooks';
 import { Link } from 'react-router-dom';
-import { TEMPLATES, WEEK_PLAN, getTemplate } from '../data/program';
+import { FORCE_FORMATS, FORCE_REFERENCES, FORCE_RULES, FORCE_SUMMARY, MOVEMENT_NAMES, MOVEMENTS, WEEKLY_SETS } from '../data/force';
+import { getVariant, sessionName, TEMPLATES, WEEK_PLAN, getTemplate } from '../data/program';
 import { PROGRAM_SUMMARY, PROGRAM_TITLE, PULLUP_ROADMAP_TEXT, RULES, ROWING_NOTE, ROWING_ZONES, SCHEDULE_NOTE } from '../data/rules';
+import { db, type Settings } from '../db/db';
 import { isWorkPhase, spanText } from '../logic/rowing';
 import { rangeText } from '../logic/progression';
 
 export default function Reference() {
+  const force = (useLiveQuery(() => db.kv.get('settings'), [])?.value as Settings | undefined)?.program === 'force';
   return (
     <div className="page">
+      {force && <ForceReference />}
       <div className="page-head">
         <div>
           <h1>{PROGRAM_TITLE}</h1>
@@ -85,7 +90,7 @@ export default function Reference() {
                 </tr>
               </thead>
               <tbody>
-                {t.variants.filter((v) => !v.hidden).flatMap((v) =>
+                {t.variants.filter((v) => !v.hidden && !v.plan).flatMap((v) =>
                   v.blocks.flatMap((b, bi) => {
                     if (b.kind === 'warmup') {
                       return [
@@ -145,6 +150,74 @@ export default function Reference() {
           </div>
         </div>
       ))}
+
+      {!force && <ForceReference />}
+    </div>
+  );
+}
+
+/** The Force plan: rules, both formats with their sessions, weekly sets and sources. */
+function ForceReference() {
+  return (
+    <div className="card stack" id="force">
+      <div className="row between wrap">
+        <h2>Force plan</h2>
+        <Link to="/week" className="btn small primary">
+          Plan a week
+        </Link>
+      </div>
+      <div className="muted">{FORCE_SUMMARY}</div>
+      <div className="grid grid-2">
+        {FORCE_RULES.map((r) => (
+          <div key={r.title} className="stack tight">
+            <b>{r.title}</b>
+            <span className="muted">{r.body}</span>
+          </div>
+        ))}
+      </div>
+      <div className="section-title">Weekly sets</div>
+      <div className="muted">{MOVEMENTS.map((m) => `${MOVEMENT_NAMES[m]} ${WEEKLY_SETS[m]}`).join(' · ')}</div>
+      {Object.values(FORCE_FORMATS).map((f) => (
+        <div key={f.id} className="stack">
+          <h3>{f.name}</h3>
+          <div className="scroll-x">
+            <table className="data">
+              <thead>
+                <tr>
+                  <th>Session</th>
+                  <th>Block</th>
+                  <th>Sets × reps</th>
+                  <th>Rest</th>
+                </tr>
+              </thead>
+              <tbody>
+                {f.sessions.flatMap((t) => {
+                  const id = `force${f.length}-balanced`;
+                  const blocks = getVariant(getTemplate(t), id).blocks.filter((b) => b.kind === 'pair');
+                  return blocks.map((b, i) => (
+                    <tr key={`${t}-${b.title}`}>
+                      <td>{i === 0 && <b>{sessionName(t, id)}</b>}</td>
+                      <td>{i + 1}</td>
+                      <td>{b.kind === 'pair' && b.exercises.map((p) => `${p.name} ${p.sets.max} × ${rangeText(p.reps)}${p.perSide ? ' /leg' : ''}`).join(' · ')}</td>
+                      <td className="num">{b.kind === 'pair' && b.exercises.reduce((a, p) => a + p.sets.max, 0) > 1 ? `${b.restSec} s` : '—'}</td>
+                    </tr>
+                  ));
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ))}
+      <div className="section-title">Sources</div>
+      <ul className="bullets" style={{ fontSize: 15 }}>
+        {FORCE_REFERENCES.map((r) => (
+          <li key={r.url}>
+            <a href={r.url} target="_blank" rel="noreferrer">
+              {r.title}
+            </a>
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }

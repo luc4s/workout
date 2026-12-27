@@ -1,16 +1,17 @@
 import { useEffect, useState } from 'react';
 import { AnimPlayer } from '../../anim3d/AnimPlayer';
 import { EXERCISES } from '../../data/exercises';
-import { PRESCRIPTIONS } from '../../data/program';
+import { FORCE_PREFIX, forceRx, movementOf, type ForceTemplate } from '../../data/force';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { db, type Settings } from '../../db/db';
+import { db, DEFAULT_SETTINGS, type Settings, type SkipReason } from '../../db/db';
 import { Sheet, Stepper, VariationSelect } from '../../components/controls';
 import { IconCheck } from '../../components/icons';
 import { formatClock } from '../../hooks/useNow';
 import { LOAD_STEP_KG, rangeText } from '../../logic/progression';
-import { exerciseForStep, loadFor, targetFor, variationChanged } from '../../logic/targets';
+import { exerciseForStep, loadFor, rxInSession, targetFor, variationChanged } from '../../logic/targets';
 import { relativeDay } from '../../logic/schedule';
 import { stepElapsedMs, type RunnerAction, type RunnerState } from '../../logic/runner';
+import { forceStep } from '../../logic/force';
 import { logSet } from '../../logic/session';
 import { remainingSetsOf, type WorkStep } from '../../logic/steps';
 import { GuideContent } from '../GuideContent';
@@ -26,6 +27,9 @@ interface Form {
   loadKg: number;
   /** Reps in reserve must be tapped before a set can be logged (rest-pause mini-sets are 0 by definition). */
   rir?: number;
+  /** Force: "I don't know" is a valid answer and is never turned into a number. */
+  rirUnknown?: boolean;
+  formBreak?: boolean;
 }
 
 export function WorkView(props: {
@@ -37,7 +41,8 @@ export function WorkView(props: {
   onFinish: () => void;
 }) {
   const { state, step, dispatch, now, isLast, onFinish } = props;
-  const p = PRESCRIPTIONS[step.slot];
+  const p = rxInSession(state, step.slot);
+  const movement = state.force ? movementOf(step.slot) : undefined;
   const plan = state.plans[step.slot] ?? {};
   const suggestion = state.suggestions[step.slot];
   const last = state.lastTime[step.slot];
@@ -45,12 +50,14 @@ export function WorkView(props: {
   const target = targetFor(state, step);
   const changedVariation = variationChanged(state, step.slot);
   const loadable = loadFor(state, step) !== undefined;
-  const loadStep = (useLiveQuery(() => db.kv.get('settings'), [])?.value as Settings | undefined)?.loadStep || LOAD_STEP_KG;
+  const stored = useLiveQuery(() => db.kv.get('settings'), [])?.value as Settings | undefined;
+  const loadStep = movement ? forceStep(movement, { ...DEFAULT_SETTINGS, ...stored }) : stored?.loadStep || LOAD_STEP_KG;
   const exerciseId = exerciseForStep(state, step);
   const guide = EXERCISES[exerciseId];
   const done = !!state.done[step.id];
   const remaining = remainingSetsOf(state.steps, state.index, step.slot);
   const [guideOpen, setGuideOpen] = useState(false);
+  const [skipOpen, setSkipOpen] = useState(false);
   // Cue from the coach's note on the previous set of this exercise.
   const prevNote = step.setNumber > 1 && !step.restPause ? state.coach?.notes?.[`${step.slot}#${step.setNumber - 1}`] : undefined;
   const cue = prevNote?.claude?.cue ?? prevNote?.rule?.cue;
@@ -76,6 +83,8 @@ export function WorkView(props: {
         right: r.repsRight ?? r.reps,
         loadKg: r.loadKg ?? 0,
         rir: r.rir,
+        rirUnknown: r.rir === undefined,
+        formBreak: r.formBreak,
       });
     });
   }, [done, state.sessionId, step.id]);
@@ -84,9 +93,10 @@ export function WorkView(props: {
   const reps = step.perSide ? Math.min(form.left, form.right) : form.reps;
   const lastReps = last?.reps[idx];
 
-  const canSubmit = form.rir !== undefined && !saving;
+  const answered = form.rir !== undefined || (!!movement && !!form.rirUnknown);
+  const canSubmit = answered && !saving;
   const submit = async () => {
-    if (form.rir === undefined) return;
+    if (!answered) return;
     setSaving(true);
     await logSet(state, step, {
       reps,
@@ -96,10 +106,30 @@ export function WorkView(props: {
       rir: form.rir,
       durationSec: Math.round(elapsed),
       hr: recorder.setStats(state.stepStartedAt, Date.now()),
+      ...(form.formBreak ? { formBreak: true } : {}),
     });
     if (loadable && form.loadKg !== plan.loadKg) dispatch({ type: 'plan', slot: step.slot, plan: { loadKg: form.loadKg } });
     if (isLast) onFinish();
     else dispatch({ type: 'complete', stepId: step.id, now: Date.now() });
+  };
+
+  const skip = (reason: SkipReason) => {
+    setSkipOpen(false);
+    dispatch({ type: 'skipSlot', slot: step.slot, reason, now: Date.now() });
+  };
+  /** Force pull-ups: do the sets still to come with (or without) help, same number of sets. */
+  const swapPullups = () => {
+    const template = state.templateId as ForceTemplate;
+    const assisted = step.slot.endsWith('.apullup');
+    const to = forceRx(template, assisted ? 'pullup' : 'apullup', step.totalSets, { rir: step.rir });
+    const known = state.plans[`${FORCE_PREFIX[template]}.${assisted ? 'pullup' : 'apullup'}`];
+    dispatch({
+      type: 'swapSlot',
+      from: step.slot,
+      to,
+      plan: known ?? (assisted ? { loadKg: 0 } : { variationId: to.defaultVariation }),
+      message: assisted ? 'Strict for the remaining sets.' : 'Assisted for the remaining sets: same help on every rep.',
+    });
   };
 
   const setLabel = step.restPause ? `Mini-set ${step.restPause.mini} of ${step.restPause.of}` : `Set ${step.setNumber} of ${step.totalSets}`;
@@ -127,7 +157,7 @@ export function WorkView(props: {
           </span>
           {loadable && (
             <span>
-              <b>+{plan.loadKg ?? 0}</b> kg
+              <b>{movement && step.perSide ? '' : '+'}{plan.loadKg ?? 0}</b> kg{movement && step.perSide ? ' total' : ''}
             </span>
           )}
         </div>
@@ -144,7 +174,7 @@ export function WorkView(props: {
           </div>
         )}
         {step.restPause?.mini === 1 && !done && <RestPauseSwitch state={state} slot={step.slot} dispatch={dispatch} />}
-        {p.variations && (
+        {p.variations && (!movement || p.variations.length > 1) && (
           <VariationSelect
             variations={p.variations}
             value={plan.variationId ?? p.defaultVariation}
@@ -164,6 +194,11 @@ export function WorkView(props: {
           <button type="button" className="btn small ghost" onClick={() => setGuideOpen(true)}>
             Form guide ›
           </button>
+          {movement === 'pullup' && !done && (
+            <button type="button" className="btn small ghost" onClick={swapPullups}>
+              {step.slot.endsWith('.apullup') ? 'Go strict' : 'Switch to assisted'}
+            </button>
+          )}
         </div>
       </section>
 
@@ -202,7 +237,7 @@ export function WorkView(props: {
         {step.perSide ? (
           <div className="grid" style={{ gridTemplateColumns: '1fr 1fr', gap: 12 }}>
             <Stepper label="Weaker leg" value={form.left} onChange={(v) => setForm((f) => ({ ...f, left: v }))} hint="first" hit={target !== undefined && form.left >= target} />
-            <Stepper label="Other leg" value={form.right} onChange={(v) => setForm((f) => ({ ...f, right: v }))} hint="match reps" hit={target !== undefined && form.right >= target} />
+            <Stepper label="Other leg" value={form.right} onChange={(v) => setForm((f) => ({ ...f, right: v }))} hint={movement && form.right === 0 ? 'not done: set incomplete' : 'match reps'} hit={target !== undefined && form.right >= target} />
           </div>
         ) : (
           <Stepper label="Reps" value={form.reps} onChange={(v) => setForm((f) => ({ ...f, reps: v }))} hint={repsHint} hit={target !== undefined && form.reps >= target} />
@@ -210,7 +245,7 @@ export function WorkView(props: {
 
         {loadable && (
           <Stepper
-            label="Added load"
+            label={movement && step.perSide ? 'Total load' : 'Added load'}
             value={form.loadKg}
             step={loadStep}
             onChange={(v) => setForm((f) => ({ ...f, loadKg: v }))}
@@ -220,29 +255,49 @@ export function WorkView(props: {
         )}
 
         <div className="stack tight">
-          <div className="stepper">
-            <div className="label">Reps in reserve{form.rir === undefined ? ' — tap one' : ''}</div>
+          <div className="rir-head">
+            <div className="stepper">
+              <div className="label">
+                Reps in reserve{movement && step.perSide ? ', lower of both legs' : ''}
+                {!answered ? ' — tap one' : ''}
+              </div>
+            </div>
+              {movement && (
+                <button type="button" className={`chip mini${form.formBreak ? ' on' : ''}`} aria-pressed={!!form.formBreak} onClick={() => setForm((f) => ({ ...f, formBreak: !f.formBreak }))}>
+                  Form broke
+                </button>
+              )}
           </div>
-          <div className="rir-row">
+          <div className={`rir-row${movement ? ' six' : ''}`}>
             {[0, 1, 2, 3, 4].map((n) => (
               <button
                 key={n}
                 type="button"
                 className={`chip${form.rir === n ? ' on' : ''}${n >= step.rir.min && n <= step.rir.max ? ' in-target' : ''}`}
-                onClick={() => setForm((f) => ({ ...f, rir: n }))}
+                onClick={() => setForm((f) => ({ ...f, rir: n, rirUnknown: false }))}
               >
                 {n}
                 {n === 4 ? '+' : ''}
               </button>
             ))}
+            {movement && (
+              <button type="button" className={`chip${form.rirUnknown && form.rir === undefined ? ' on' : ''}`} aria-label="Not sure" onClick={() => setForm((f) => ({ ...f, rir: undefined, rirUnknown: true }))}>
+                ?
+              </button>
+            )}
           </div>
         </div>
 
-        <button className="btn good huge block" onClick={submit} disabled={!canSubmit} title={form.rir === undefined ? 'Tap your reps in reserve first' : undefined}>
+        <button className="btn good huge block" onClick={submit} disabled={!canSubmit} title={!answered ? 'Tap your reps in reserve first' : undefined}>
           <IconCheck width={30} height={30} /> {done ? (isLast ? 'Update & finish' : 'Update set') : isLast ? 'Done — finish' : 'Done set'}
         </button>
 
-        {remaining > 0 && step.totalSets > 1 && (
+        {movement && !done && (
+          <button type="button" className="btn small ghost" onClick={() => setSkipOpen(true)}>
+            Leave out {remaining > 0 ? `these ${remaining + 1} sets` : 'this set'}…
+          </button>
+        )}
+        {!movement && remaining > 0 && step.totalSets > 1 && (
           <button
             className="btn small ghost"
             onClick={() => {
@@ -258,6 +313,22 @@ export function WorkView(props: {
       <Sheet open={guideOpen} onClose={() => setGuideOpen(false)}>
         <h2 style={{ marginBottom: 12 }}>{guide.name}</h2>
         <GuideContent exerciseId={exerciseId} compact />
+      </Sheet>
+      <Sheet open={skipOpen} onClose={() => setSkipOpen(false)}>
+        <div className="stack">
+          <h2>Leave out the rest of {step.name.toLowerCase().replace('rdl', 'RDL')}?</h2>
+          <button type="button" className="btn huge block" onClick={() => skip('time')}>
+            Not enough time
+          </button>
+          <div className="faint">Changes nothing in your progression.</div>
+          <button type="button" className="btn huge block" onClick={() => skip('form')}>
+            Form or fatigue
+          </button>
+          <div className="faint">The next session asks for a little less.</div>
+          <button type="button" className="btn" onClick={() => setSkipOpen(false)}>
+            Keep going
+          </button>
+        </div>
       </Sheet>
     </div>
   );

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { isForceVariant, type ForceTemplate } from '../data/force';
 import { getTemplate, getVariant, PRESCRIPTIONS, restPauseOptions, targetMinOf, visibleVariants } from '../data/program';
 import type { Prescription, TemplateId } from '../data/types';
 import { db, type Settings } from '../db/db';
@@ -17,11 +18,20 @@ import { getCoachNext, type CoachNext } from '../coach/store';
 import { enterFullscreen } from '../hooks/useFullscreen';
 import { sound } from '../audio/cues';
 import { DevicesCard } from './hr/DevicesCard';
+import { ForceSetup } from './force/ForceSetup';
+import { WeightRow } from './setup/WeightRow';
 
 export default function SessionSetup() {
   const { templateId = 'A' } = useParams();
-  const navigate = useNavigate();
+  const v = useSearchParams()[0].get('v') ?? undefined;
   const template = getTemplate(templateId as TemplateId);
+  if (isForceVariant(v) && template.variants.some((x) => x.id === v)) return <ForceSetup key={template.id} templateId={template.id as ForceTemplate} variantId={v!} />;
+  return <OriginalSetup key={template.id} templateId={template.id} />;
+}
+
+function OriginalSetup({ templateId }: { templateId: TemplateId }) {
+  const navigate = useNavigate();
+  const template = getTemplate(templateId);
   // Presets from the coach: router state (Today → "Set up session" / an accepted suggestion) and the stored `coach:next`.
   const preset = (useLocation().state ?? {}) as { flags?: Partial<CoachNext['flags']>; variantId?: string };
   const [variantId, setVariantId] = useState(visibleVariants(template).find((v) => v.id === preset.variantId)?.id ?? visibleVariants(template)[0].id);
@@ -356,50 +366,6 @@ function PlanRow(props: {
       {p.variations && (
         <VariationSelect variations={p.variations} value={plan.variationId ?? p.defaultVariation} onChange={onVariation} />
       )}
-    </div>
-  );
-}
-
-function WeightRow(props: {
-  name: string;
-  kg: number;
-  step: number;
-  suggested?: number;
-  last?: number;
-  ready: boolean;
-  onReady: () => void;
-  onChange: (kg: number) => void;
-}) {
-  const { name, kg, step, suggested, last, ready, onReady, onChange } = props;
-  let hint: string;
-  if (last === undefined) hint = 'First time — pick a weight you can move for the whole range';
-  else if (kg > last) hint = `Up from ${last} kg last time`;
-  else if (kg < last) hint = `Down from ${last} kg last time`;
-  else hint = 'Same as last time';
-  if (suggested !== undefined && suggested !== kg) hint += ` · suggested ${suggested} kg`;
-  const set = (v: number) => onChange(Math.max(0, Math.round(v * 100) / 100));
-
-  return (
-    <div className={`weight-row${ready ? ' ready' : ''}`}>
-      <button type="button" className="weight-check" onClick={onReady} aria-pressed={ready} aria-label={`${name} weight ready`}>
-        {ready && <IconCheck width={20} height={20} />}
-      </button>
-      <div className="weight-name">
-        <div style={{ fontWeight: 650 }}>{name}</div>
-        <div className={`weight-hint${last !== undefined && kg > last ? ' up' : ''}`}>{hint}</div>
-      </div>
-      <div className="weight-picker">
-        <button type="button" onClick={() => set(kg - step)} aria-label={`Less weight for ${name}`}>
-          −
-        </button>
-        <div className="weight-value num">
-          {kg}
-          <small>kg</small>
-        </div>
-        <button type="button" onClick={() => set(kg + step)} aria-label={`More weight for ${name}`}>
-          +
-        </button>
-      </div>
     </div>
   );
 }

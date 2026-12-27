@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { getTemplate, PRESCRIPTIONS } from '../data/program';
+import { isForceVariant } from '../data/force';
+import { prescriptionFor, sessionName } from '../data/program';
 import { db, deleteSession, getSettings, saveSettings, type SetRecord } from '../db/db';
 import { Sheet, Stepper, VariationSelect } from '../components/controls';
 import { formatClock } from '../hooks/useNow';
@@ -19,7 +20,6 @@ export default function SessionDetail() {
 
   if (session === undefined || !sets) return null;
   if (!session) return <div className="page empty">Session not found.</div>;
-  const t = getTemplate(session.templateId);
 
   return (
     <div className="page">
@@ -28,7 +28,7 @@ export default function SessionDetail() {
           <Link to="/history" className="faint" style={{ textDecoration: 'none' }}>
             ‹ History
           </Link>
-          <h1>{t.name}</h1>
+          <h1>{sessionName(session.templateId, session.variantId)}</h1>
           <div className="muted">
             {new Date(session.startedAt).toLocaleString(undefined, { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })} ·{' '}
             {formatClock(((session.endedAt ?? session.startedAt) - session.startedAt) / 1000)}
@@ -77,9 +77,10 @@ export default function SessionDetail() {
                     <td>
                       {i === 0 && (
                         <>
-                          <div style={{ fontWeight: 650 }}>{PRESCRIPTIONS[slot]?.name ?? slot}</div>
+                          <div style={{ fontWeight: 650 }}>{prescriptionFor(slot, session.variantId)?.name ?? slot}</div>
                           <div className="faint" style={{ fontSize: 14 }}>
-                            {variationOf(PRESCRIPTIONS[slot], s.variationId)?.name}
+                            {variationOf(prescriptionFor(slot, session.variantId), s.variationId)?.name}
+                            {s.carry === 'backpack' ? ' · backpack' : ''}
                           </div>
                         </>
                       )}
@@ -87,7 +88,10 @@ export default function SessionDetail() {
                     <td>{s.setNumber}</td>
                     <td>{s.repsLeft !== undefined ? `${s.repsLeft} / ${s.repsRight}` : s.reps}</td>
                     <td>{s.loadKg !== undefined ? `+${s.loadKg} kg` : '—'}</td>
-                    <td>{s.rir ?? '—'}</td>
+                    <td>
+                      {s.rir ?? '—'}
+                      {s.formBreak ? ' · form broke' : ''}
+                    </td>
                     <td>{s.durationSec ? formatClock(s.durationSec) : '—'}</td>
                     <td>
                       <button className="btn small" onClick={() => setEditing(s)}>
@@ -103,22 +107,22 @@ export default function SessionDetail() {
       )}
 
       <Sheet open={!!editing} onClose={() => setEditing(undefined)}>
-        {editing && <EditSet set={editing} onDone={() => setEditing(undefined)} />}
+        {editing && <EditSet set={editing} variantId={session.variantId} onDone={() => setEditing(undefined)} />}
       </Sheet>
     </div>
   );
 }
 
-function EditSet({ set, onDone }: { set: SetRecord; onDone: () => void }) {
+function EditSet({ set, variantId, onDone }: { set: SetRecord; variantId: string; onDone: () => void }) {
   const [s, setS] = useState(set);
   const [allSets, setAllSets] = useState(true);
   const perSide = set.repsLeft !== undefined;
-  const p = PRESCRIPTIONS[set.slot];
+  const p = prescriptionFor(set.slot, variantId);
   const variationEdited = s.variationId !== set.variationId;
   return (
     <div className="stack">
       <h2>
-        {PRESCRIPTIONS[set.slot]?.name} — set {set.setNumber}
+        {p?.name} — set {set.setNumber}
       </h2>
       <div className="grid grid-3">
         {perSide ? (
@@ -130,7 +134,7 @@ function EditSet({ set, onDone }: { set: SetRecord; onDone: () => void }) {
           <Stepper label="Reps" value={s.reps} onChange={(v) => setS({ ...s, reps: v })} />
         )}
         {set.loadKg !== undefined && <Stepper label="Load" unit="kg" step={0.25} value={s.loadKg ?? 0} onChange={(v) => setS({ ...s, loadKg: v })} />}
-        <Stepper label="RIR" value={s.rir ?? 0} max={10} onChange={(v) => setS({ ...s, rir: v })} />
+        <Stepper label="RIR" value={s.rir ?? 0} format={(v) => (s.rir === undefined ? '—' : String(v))} max={10} onChange={(v) => setS({ ...s, rir: v })} />
       </div>
       {p?.variations && (
         <div className="stack tight">
@@ -172,7 +176,7 @@ function EditSet({ set, onDone }: { set: SetRecord; onDone: () => void }) {
               }
             });
             // Relabelling the latest session of an exercise also changes the variation remembered for next time.
-            if (variationEdited && s.variationId) {
+            if (variationEdited && s.variationId && !isForceVariant(variantId)) {
               const latest = (await db.sets.where('slot').equals(set.slot).toArray()).reduce((a, b) => (b.completedAt > a.completedAt ? b : a));
               if (latest.sessionId === set.sessionId) {
                 const settings = await getSettings();

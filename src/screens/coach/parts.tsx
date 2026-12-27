@@ -53,7 +53,7 @@ export function SuggestionList(props: {
   const navigate = useNavigate();
   const [done, setDone] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<string>();
-  const list = dedupe(props.suggestions).filter((s) => canApply(s, props.scope, props.ctx.state));
+  const list = dedupe(props.suggestions).filter((s) => canApply(s, props.scope, props.ctx.state, props.ctx.settings.program === 'force'));
   if (!list.length) return null;
   return (
     <div className="stack tight">

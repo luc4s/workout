@@ -1,4 +1,5 @@
 import Dexie, { type Table } from 'dexie';
+import type { ForceFormat, ForceLength, Movement } from '../data/force';
 import type { ExerciseId, TemplateId } from '../data/types';
 import type { CoachStepNote, RunnerState } from '../logic/runner';
 
@@ -141,6 +142,36 @@ export interface SessionFlags {
   finisher: boolean;
 }
 
+/** Why sets were left out: no time (neutral) or form / fatigue (counts as "too hard"). */
+export type SkipReason = 'time' | 'form';
+
+/** What a Force session was built as, kept apart from what was logged (absent on every other session). */
+export interface ForceSession {
+  length: ForceLength;
+  /** Working sets planned per movement. */
+  planned: Partial<Record<Movement, number>>;
+  /** Composed from what was left of the week, with the reasons shown to the athlete. */
+  why?: string[];
+  /** Sets left out on purpose. */
+  skipped?: Partial<Record<Movement, SkipReason>>;
+  /** A step up was proposed: taken, or the setting was kept. */
+  raise?: Partial<Record<Movement, 'accepted' | 'declined'>>;
+  /** One easy set per leg: the first two single-leg RDL sessions. */
+  rdlIntro?: boolean;
+  bodyweightKg?: number;
+}
+
+/** The Force plan of one week (Monday to Sunday, local time). */
+export interface ForceWeek {
+  format: ForceFormat;
+  /** Weekday per session, Monday = 0. */
+  days: number[];
+  /** Sessions skipped on purpose (indexes into `days`). */
+  skipped?: number[];
+  /** Reduced week: one set per movement at 3–4 RIR. */
+  reduced?: boolean;
+}
+
 export interface SessionRecord {
   id?: number;
   templateId: TemplateId;
@@ -159,6 +190,8 @@ export interface SessionRecord {
   hr?: SessionHr;
   /** Rowing-machine recording, when a console was connected. */
   rower?: SessionRower;
+  /** Force plan sessions only. */
+  force?: ForceSession;
 }
 
 export interface SetRecord {
@@ -183,6 +216,10 @@ export interface SetRecord {
   badDay?: boolean;
   deload?: boolean;
   hr?: SetHr;
+  /** Form broke down on this set (Force). */
+  formBreak?: boolean;
+  /** How the single-leg RDL load was carried (Force). */
+  carry?: 'held' | 'backpack';
 }
 
 export interface Settings {
@@ -225,6 +262,13 @@ export interface Settings {
   sessionFullscreen?: boolean;
   /** Free-text notes for the coach ("sick last week"), oldest first; Claude reads them, the rules do not. */
   coachNotes?: CoachNote[];
+  /** Strength plan followed on Today; absent = the original program. */
+  program?: 'standard' | 'force';
+  /** Force plan per week, keyed by the local date of its Monday (YYYY-MM-DD). A week without one follows the latest before it. */
+  forceWeeks?: Record<string, ForceWeek>;
+  /** Smallest weight steps for Force: upper body and legs (kg). */
+  forceStepUpper?: number;
+  forceStepLegs?: number;
 }
 
 export interface CoachNote {

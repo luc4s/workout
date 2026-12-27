@@ -37,6 +37,8 @@ export interface Suggestion {
   nextStage?: number;
   /** Logged session the targets were derived from (shown as "last time"). */
   basisSessionId?: number;
+  /** Force: this is a step up; `keep` is the current setting with its targets, for when it is turned down. */
+  keep?: { plan: SlotPlan; repsTarget: number[] };
 }
 
 /** Group a slot's logged sets into sessions, newest first. */
@@ -84,8 +86,8 @@ export function chainOf(p: Prescription): Variation[] {
   return (p.variations ?? []).filter((v) => !v.alt);
 }
 
-export function variationOf(p: Prescription, id?: string): Variation | undefined {
-  return p.variations?.find((v) => v.id === id);
+export function variationOf(p: Prescription | undefined, id?: string): Variation | undefined {
+  return p?.variations?.find((v) => v.id === id);
 }
 
 export function isLoadable(p: Prescription, variationId?: string): boolean {

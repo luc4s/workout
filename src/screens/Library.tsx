@@ -1,16 +1,19 @@
 import { Link } from 'react-router-dom';
 import { AnimPlayer } from '../anim3d/AnimPlayer';
 import { EXERCISES } from '../data/exercises';
-import { PRESCRIPTIONS, templateOfKey } from '../data/program';
-import type { ExerciseId } from '../data/types';
+import { FORCE_PRESCRIPTIONS } from '../data/force';
+import { ORIGINAL_SLOTS, PRESCRIPTIONS, templateOfKey } from '../data/program';
+import type { ExerciseId, Prescription } from '../data/types';
 import { labelOf } from '../logic/schedule';
 
 /** Which sessions use an exercise (directly or as a variation). */
 export function usedIn(id: ExerciseId): string[] {
   const out = new Set<string>();
-  for (const p of Object.values(PRESCRIPTIONS)) {
-    if (p.exerciseId === id || p.variations?.some((v) => v.exerciseId === id)) out.add(labelOf(templateOfKey(p.key)));
+  const uses = (p: Prescription) => p.exerciseId === id || p.variations?.some((v) => v.exerciseId === id);
+  for (const k of ORIGINAL_SLOTS) {
+    if (uses(PRESCRIPTIONS[k])) out.add(labelOf(templateOfKey(k)));
   }
+  if (Object.values(FORCE_PRESCRIPTIONS).some(uses)) out.add('Force');
   if (id === 'joint-circles') out.add('Warm-ups');
   if (id === 'rowing-stroke') out.add('Rowing');
   return [...out];

@@ -2,7 +2,9 @@ import 'fake-indexeddb/auto';
 import { describe, expect, it, vi } from 'vitest';
 import { getTemplate, PRESCRIPTIONS } from '../data/program';
 import { db, DEFAULT_SETTINGS, type SessionRecord, type SetRecord } from '../db/db';
-import { recommendSession, sessionReview, trainingStats } from '../logic/coach';
+import { recommendSession, sessionReview, trainingStats, type CoachSuggestion } from '../logic/coach';
+import { resolveWeek } from '../logic/forceWeek';
+import { applySuggestion, canApply, setupPath } from './apply';
 import { askAnalysis, askBrief, askReview, pingCoach } from './ask';
 import { callCoach, costOf, FALLBACK_MODEL, modelLabel, PRIMARY_MODEL } from './client';
 import { athleteNotes, buildAnalysisContext, buildBriefContext, NOTES_MAX, recentSessions } from './context';
@@ -307,6 +309,36 @@ describe('context and prompt', () => {
     await askBrief({ rec, sessions, sets, settings, now: monday }, deps(f.fn));
     expect(String((f.calls[0].body.messages as Body[])[0].content)).toContain('Sick most of last week.');
     expect(SYSTEM_PROMPT).toContain('athlete.notes');
+  });
+
+  it('Force: the context says which plan and week it is, and marks Force sessions', () => {
+    const now = new Date(2026, 0, 7, 18).getTime();
+    const settings = { ...DEFAULT_SETTINGS, program: 'force' as const };
+    const flags = { badDay: false, deload: false, finisher: true };
+    const sessions: SessionRecord[] = [{ id: 1, templateId: 'A', variantId: 'force45-balanced', startedAt: now - 48 * 3600e3, endedAt: now - 47 * 3600e3, flags }];
+    const sets: SetRecord[] = [{ id: '1:A.pullup#1', sessionId: 1, templateId: 'A', slot: 'A.pullup', exerciseId: 'pullup', setNumber: 1, reps: 3, rir: 2, completedAt: now - 47.5 * 3600e3 }];
+    const ctx = buildBriefContext({ rec: recommendSession(sessions, sets, settings, now), sessions, sets, settings, now });
+    expect(ctx.athlete.program).toBe('force');
+    expect(ctx.week.force).toMatchObject({ format: '3x30', setsDone: 1, setsLeft: { pullup: 5, dip: 4 } });
+    expect(ctx.week.missing).toEqual(['micro', 'B', 'row']);
+    expect(ctx.recent[0].variant).toBe('force45-balanced');
+    expect(SYSTEM_PROMPT).toContain('FORCE PLAN');
+  });
+
+  it('Force: only suggestions the plan can use are offered; a deload marks a reduced week', async () => {
+    const sug = (kind: CoachSuggestion['kind'], value?: string) => ({ kind, value, slot: 'A.dip', reason: 'x' }) as CoachSuggestion;
+    for (const k of ['load', 'variation', 'hold', 'skip-finisher'] as const) {
+      expect(canApply(sug(k), 'home', undefined, true)).toBe(false);
+      expect(canApply(sug(k), 'home')).toBe(true);
+    }
+    expect(canApply(sug('switch-session', 'B'), 'home', undefined, true)).toBe(false);
+    expect(canApply(sug('switch-session', 'row'), 'home', undefined, true)).toBe(true);
+    expect(setupPath('A', 'force45-balanced')).toBe('/setup/A?v=force45-balanced');
+    expect(setupPath('A', 'standard')).toBe('/setup/A');
+    await applySuggestion(sug('deload'), 'home', { settings: { ...DEFAULT_SETTINGS, program: 'force' }, templateId: 'A' });
+    const saved = (await db.kv.get('settings'))!.value as typeof DEFAULT_SETTINGS;
+    expect(resolveWeek(saved, Date.now()).reduced).toBe(true);
+    await db.kv.delete('settings');
   });
 
   it('the system prompt names every slot and variation and contains no date', () => {

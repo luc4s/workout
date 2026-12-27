@@ -2,10 +2,13 @@
  * Rule-based coach: deterministic, offline advice before, during and after a session.
  * The Claude layer (src/coach/) reads these verdicts and adds judgement on top; it never replaces them.
  */
-import { getTemplate, getVariant, isHardRowing, PRESCRIPTIONS, targetMinOf, templateOfKey, visibleVariants } from '../data/program';
-import type { Prescription, TemplateId } from '../data/types';
+import { isForceVariant, movementOf, type ForceLength, type ForceTemplate } from '../data/force';
+import { getTemplate, getVariant, isHardRowing, ORIGINAL_SLOTS, PRESCRIPTIONS, prescriptionFor, targetMinOf, templateOfKey, visibleVariants } from '../data/program';
+import type { TemplateId } from '../data/types';
 import type { HrSummary, Readiness, SessionFlags, SessionRecord, SetRecord, Settings } from '../db/db';
 import { applyStage, detectStall, groupBySession, isLoadable, rangeText, scoreOf, variationOf, weeksSince, type SlotSession, type SuggestionKind } from './progression';
+import { exposuresOf, forceFatigue, forceReview, forceStalls } from './force';
+import { DAY_NAMES, dayConflicts, daysBetween, forceVariantFor, nextEntry, templateForNow, weekView, type ForceWeekView } from './forceWeek';
 import { sessionElapsedMs, type RunnerState } from './runner';
 import { isFull, labelOf, ROTATION, sessionsInWeek, suggestNext, warningsFor, weekStart } from './schedule';
 import type { Preparation } from './session';
@@ -35,14 +38,20 @@ export interface StallHint {
   stall: 'deload' | 'add-set';
 }
 
-/** Slots whose recent (non bad-day, non deload) sessions show a stall. */
+function forceSessionIds(sessions: SessionRecord[]): Set<number> {
+  return new Set(sessions.filter((s) => isForceVariant(s.variantId)).map((s) => s.id!));
+}
+
+/** Slots of the original program whose recent (non bad-day, non deload) sessions show a stall. */
 export function stallsOf(sets: SetRecord[], sessions: SessionRecord[], settings: Settings): StallHint[] {
   const out: StallHint[] = [];
-  for (const [slot, base] of Object.entries(PRESCRIPTIONS)) {
+  const force = forceSessionIds(sessions);
+  for (const slot of ORIGINAL_SLOTS) {
+    const base = PRESCRIPTIONS[slot];
     if (slot.includes('.rp-') || slot === 'M.pullup') continue;
     const p = applyStage(base, settings);
     const history = groupBySession(
-      sets.filter((s) => s.slot === slot),
+      sets.filter((s) => s.slot === slot && !force.has(s.sessionId)),
       sessions,
     ).filter((h) => !h.badDay && !h.deload);
     const stall = detectStall(p, history.slice(0, 6));
@@ -57,8 +66,8 @@ function startOfDay(ts: number): number {
   return d.getTime();
 }
 
-export function slotName(slot: string): string {
-  return PRESCRIPTIONS[slot]?.name ?? slot;
+export function slotName(slot: string, variantId?: string): string {
+  return prescriptionFor(slot, variantId)?.name ?? slot;
 }
 
 /** Reps of a set, counting both legs for per-side exercises. */
@@ -83,6 +92,8 @@ export interface SessionRecommendation {
   stalls: StallHint[];
   weeksSinceDeload?: number;
   suggestions: CoachSuggestion[];
+  /** Force plan: the week behind the recommendation. */
+  force?: { view: ForceWeekView; length: ForceLength };
 }
 
 export interface HrContext {
@@ -92,7 +103,58 @@ export interface HrContext {
   load?: { week: number; prevWeek: number; monotony?: number };
 }
 
-export function recommendSession(sessions: SessionRecord[], sets: SetRecord[], settings: Settings, now: number, hr: HrContext = {}): SessionRecommendation {
+/**
+ * Force plan: the next planned strength session, or rowing once they are done. `length` overrides the planned minutes;
+ * the content then adapts to what is left of the week.
+ */
+function recommendForce(sessions: SessionRecord[], sets: SetRecord[], settings: Settings, now: number, length?: ForceLength) {
+  const view = weekView(settings, sessions, sets, now);
+  const next = nextEntry(view);
+  const why: string[] = [];
+  const suggestions: CoachSuggestion[] = [];
+  const minutes = length ?? next?.length ?? 30;
+  let templateId: TemplateId;
+  let variantId: string | undefined;
+  let reason: string;
+  let future = false;
+  // Mixed lengths can use up the 28 sets before the last planned session.
+  if ((next || length) && view.leftSets > 0) {
+    const t: ForceTemplate = templateForNow(view);
+    templateId = t;
+    variantId = forceVariantFor(view, t, minutes);
+    const inDays = next ? daysBetween(now, next.at) : 0;
+    future = inDays > 0;
+    reason = !next
+      ? 'The planned sessions are done: this extra one only holds what is left of the week.'
+      : inDays === 0
+        ? 'Planned for today.'
+        : inDays > 0
+          ? `Next strength session: ${DAY_NAMES[next.day]}.`
+          : `Planned for ${DAY_NAMES[next.day]}. Do it now, move it or skip it: nothing has to be caught up.`;
+    if (next) {
+      for (const c of dayConflicts(settings, sessions, now, now).filter((x) => x.index === next.index)) {
+        why.push(`${c.message}${c.suggestDay !== undefined ? ` ${DAY_NAMES[c.suggestDay]} would fit.` : ''}`);
+      }
+    }
+  } else {
+    templateId = 'row';
+    reason = view.leftSets === 0 ? 'Strength is complete for this week. It restarts on Monday.' : 'The planned strength sessions are done for this week.';
+    if (view.leftSets > 0 && view.done.length) why.push(`${view.leftSets} of the ${view.budget} weekly sets are left. Optional: they are not carried over.`);
+  }
+  const exposures = exposuresOf(sets, sessions);
+  if (templateId !== 'row' && view.week.reduced) why.push('Reduced week: one set per movement at 3–4 RIR.');
+  else if (forceFatigue(exposures)) {
+    suggestions.push({ kind: 'deload', reason: 'Several movements were too hard in the last two sessions. If you also feel run down, take a week at one set per movement, 3–4 RIR.' });
+  }
+  if (templateId !== 'row') {
+    for (const s of forceStalls(exposures)) why.push(`${s.name}: no progress for ${s.weeks} weeks. Check rest, setting, range of motion and step size before changing the volume.`);
+    if (forceReview(exposures, now)?.due) why.push('Six more weeks of Force are behind you: the review is in Progress.');
+  }
+  return { templateId, variantId, reason, why, suggestions, future, view, length: minutes };
+}
+
+export function recommendSession(sessions: SessionRecord[], sets: SetRecord[], settings: Settings, now: number, hr: HrContext = {}, forceLength?: ForceLength): SessionRecommendation {
+  const force = settings.program === 'force' ? recommendForce(sessions, sets, settings, now, forceLength) : undefined;
   const done = sessions.filter((s) => s.endedAt).sort((a, b) => b.startedAt - a.startedAt);
   const base = suggestNext(sessions, now);
   const week = sessionsInWeek(sessions, weekStart(now));
@@ -110,10 +172,17 @@ export function recommendSession(sessions: SessionRecord[], sets: SetRecord[], s
 
   // Full sessions come first: a missing A/B beats the rotation when it proposes a full session already
   // done this week, or (late in the week) a micro / rowing session.
+  if (force) {
+    templateId = force.templateId;
+    reason = force.reason;
+    why.push(...force.why);
+  }
   const missingFull = missing.filter(isFull);
   const fullTooRecent = !!lastFull && now - lastFull.startedAt < DAY;
   const rotationRepeatsFull = isFull(templateId) && doneT.includes(templateId) && missingFull.length === 1;
-  if (missingFull.length && !fullTooRecent && (rotationRepeatsFull || (!isFull(templateId) && dayIdx >= 4))) {
+  if (force) {
+    // The week plan decides.
+  } else if (missingFull.length && !fullTooRecent && (rotationRepeatsFull || (!isFull(templateId) && dayIdx >= 4))) {
     templateId = missingFull.length === 2 ? otherFull(lastFull?.templateId) : missingFull[0];
     reason = `${labelOf(templateId)} is not done this week — the two full sessions come first.`;
     why.push(reason);
@@ -123,14 +192,15 @@ export function recommendSession(sessions: SessionRecord[], sets: SetRecord[], s
     why.push(reason);
   }
 
-  let warnings = templateId === base.templateId ? base.warnings : warningsFor(templateId, sessions, now);
-  const stalls = stallsOf(sets, sessions, settings);
+  let warnings = force ? warningsFor(templateId, sessions, now, force.variantId) : templateId === base.templateId ? base.warnings : warningsFor(templateId, sessions, now);
+  const stalls = force ? [] : stallsOf(sets, sessions, settings);
   const templateStalls = stalls.filter((s) => templateOfKey(s.slot) === templateId);
   const firstAt = done.length ? Math.min(...done.map((s) => s.startedAt)) : undefined;
   const weeksSinceDeload = weeksSince(settings.lastDeloadAt ?? firstAt, now);
 
   const flags: Partial<SessionFlags> = {};
-  const suggestions: CoachSuggestion[] = [];
+  const suggestions: CoachSuggestion[] = force ? [...force.suggestions] : [];
+  if (force?.view.week.reduced) flags.deload = true;
   // Two or more stalled lifts (of either kind) with no recent deload → a deload week.
   if (stalls.length >= 2 && (weeksSinceDeload ?? 0) >= 6) {
     flags.deload = true;
@@ -153,10 +223,10 @@ export function recommendSession(sessions: SessionRecord[], sets: SetRecord[], s
       suggestions.push({ kind: 'switch-session', value: 'micro', reason: `${names} stalled for 3+ weeks and the micro session is not done this week — extra easy volume helps.` });
     }
   }
-  if (!flags.deload && weeksSinceDeload !== undefined && weeksSinceDeload >= 10) {
+  if (!force && !flags.deload && weeksSinceDeload !== undefined && weeksSinceDeload >= 10) {
     why.push(`${weeksSinceDeload} weeks since your last deload — expect one roughly every 8–12 weeks, on a stall or when run-down.`);
   }
-  if (daysSinceFull !== undefined && daysSinceFull >= 7 && isFull(templateId)) {
+  if (!force && daysSinceFull !== undefined && daysSinceFull >= 7 && isFull(templateId)) {
     why.push(`${daysSinceFull} days since a full session — expect the first sets to feel heavy; the targets still stand.`);
   }
 
@@ -179,7 +249,7 @@ export function recommendSession(sessions: SessionRecord[], sets: SetRecord[], s
 
   // Rowing: which of the four workouts. Hard ones (tempo / VO2max) alternate; the Z2 session covers a deload, a
   // poor readiness check, a second hard one already done this week, or Session A coming up.
-  let variantId: string | undefined;
+  let variantId: string | undefined = force?.variantId;
   if (templateId === 'row') {
     const rows = done.filter((s) => s.templateId === 'row');
     const hardWarnings = warningsFor('row', sessions, now, 'vo2max-30');
@@ -204,7 +274,7 @@ export function recommendSession(sessions: SessionRecord[], sets: SetRecord[], s
     }
     warnings = warningsFor('row', sessions, now, variantId);
   }
-  const readiness: SessionRecommendation['readiness'] = todayDone || fresh?.score === 'rest' ? 'rest' : warnings.length || templateStalls.length || fresh?.score === 'caution' ? 'caution' : 'go';
+  const readiness: SessionRecommendation['readiness'] = todayDone || force?.future || fresh?.score === 'rest' ? 'rest' : warnings.length || templateStalls.length || fresh?.score === 'caution' ? 'caution' : 'go';
   const confidence: SessionRecommendation['confidence'] = done.length < 3 ? 'low' : why.length || warnings.length ? 'medium' : 'high';
 
   return {
@@ -221,6 +291,7 @@ export function recommendSession(sessions: SessionRecord[], sets: SetRecord[], s
     stalls,
     weeksSinceDeload,
     suggestions,
+    ...(force ? { force: { view: force.view, length: force.length } } : {}),
   };
 }
 
@@ -263,7 +334,7 @@ export function sessionOverview(prep: Preparation): SessionOverview {
     const plan = prep.plans[p.key] ?? s?.plan ?? {};
     const last = prep.lastTime[p.key];
     const v = variationOf(p, plan.variationId);
-    const loadable = p.key === 'A.pullup' ? plan.loadKg !== undefined : isLoadable(p, plan.variationId);
+    const loadable = p.key === 'A.pullup' && !prep.force ? plan.loadKg !== undefined : isLoadable(p, plan.variationId);
     const restPause = !!steps[0].restPause;
     const target = restPause ? [] : (s?.repsTarget ?? []).slice(0, steps.length);
     const sameSetup = !!last && (last.variationId ?? p.defaultVariation) === (plan.variationId ?? p.defaultVariation) && (last.loadKg ?? 0) === (plan.loadKg ?? 0);
@@ -288,7 +359,7 @@ export function sessionOverview(prep: Preparation): SessionOverview {
     if (s?.kind === 'add-load') changes.push(`${p.name}: +${(plan.loadKg ?? 0) - (last?.loadKg ?? 0)} kg → ${plan.loadKg} kg`);
     else if (s?.kind === 'next-variation') changes.push(`${p.name}: move to ${v?.name ?? plan.variationId}`);
     else if (s?.kind === 'stage-up') changes.push(`${p.name}: ${s.message}`);
-    else if (s?.kind === 'changed' && last) changes.push(`${p.name}: restart at the bottom of the range`);
+    else if (s?.kind === 'changed' && last) changes.push(`${p.name}: ${prep.force ? s.message : 'restart at the bottom of the range'}`);
   }
   const weights = rows.filter((r) => r.loadKg !== undefined && r.loadKg > 0).map((r) => ({ slot: r.slot, name: r.name, kg: r.loadKg!, lastKg: r.lastKg }));
   const targets = Object.fromEntries(Object.entries(prep.suggestions).map(([k, s]) => [k, s.repsTarget]));
@@ -355,17 +426,29 @@ export function setFeedback(state: RunnerState, step: WorkStep, record: SetRecor
   const verdict: SetFeedback['verdict'] = target === undefined ? 'first' : reps >= target + 2 ? 'over' : reps >= target ? 'hit' : 'under';
   const lines: { priority: number; text: string; tone: SetFeedback['tone'] }[] = [];
   let cue: string | undefined;
+  // Force never asks to make up missing reps, to go closer to failure or to hurry.
+  const force = !!state.force;
+  const roomLeft = rir !== undefined && rir >= step.rir.min;
 
   // Reps vs target
   if (step.restPause) lines.push({ priority: 1, text: `Mini-set ${step.restPause.mini}: ${reps} reps.`, tone: 'info' });
   else if (verdict === 'hit') lines.push({ priority: 1, text: `${reps} reps — target hit.`, tone: 'good' });
   else if (verdict === 'over') lines.push({ priority: 1, text: `${reps} vs ${target} target — strong.`, tone: 'good' });
+  else if (verdict === 'under' && force) lines.push({ priority: 1, text: `${reps} of ${target}${roomLeft ? ` with ${rir} in reserve. Good place to stop.` : '. Stop where two clean reps are left.'}`, tone: roomLeft ? 'info' : 'warn' });
   else if (verdict === 'under') lines.push({ priority: 1, text: `${reps} of ${target} — ${target! - reps} short. Same target next set, full range only.`, tone: 'warn' });
   else lines.push({ priority: 1, text: `${reps} reps${rir !== undefined ? ` at ${rir} RIR` : ''} logged — this sets next time's target.`, tone: 'info' });
-  if (verdict === 'under' && target !== undefined) cue = `Aim for ${target} again`;
+  if (!force && verdict === 'under' && target !== undefined) cue = `Aim for ${target} again`;
 
   // RIR vs prescribed
-  if (rir !== undefined && !step.restPause) {
+  if (force && rir !== undefined) {
+    if (rir <= 1) {
+      lines.push({ priority: 2, text: `${rir} in reserve is too close to the limit. End the next set with 2–3 clean reps left, even if that means fewer.`, tone: 'warn' });
+      cue = 'Stop with 2 clean reps left';
+    } else if (rir >= 4 && step.rir.max < 4 && target !== undefined && reps >= target) {
+      lines.push({ priority: 2, text: `${reps} reps with 4 or more in reserve. One more next set is fine if it stays clean.`, tone: 'good' });
+      cue = '+1 rep if it stays clean';
+    }
+  } else if (rir !== undefined && !step.restPause) {
     if (rir > step.rir.max + 1) {
       lines.push({ priority: 2, text: `Had more in the tank (${rir} RIR vs ${rangeText(step.rir)}) — go closer next set.`, tone: 'info' });
       cue = verdict === 'over' && rir >= 2 ? '+1 rep next set' : `Stop at ${rangeText(step.rir)} RIR`;
@@ -378,7 +461,7 @@ export function setFeedback(state: RunnerState, step: WorkStep, record: SetRecor
   }
 
   // Work-set duration (a long set usually means a slow setup or a chat)
-  if (!step.restPause && (record.durationSec ?? 0) > 120) {
+  if (!force && !step.restPause && (record.durationSec ?? 0) > 120) {
     lines.push({ priority: 1.5, text: `Set took ${clock(record.durationSec!)} — keep transitions tight.`, tone: 'info' });
     cue ??= 'Keep transitions tight';
   }
@@ -392,9 +475,9 @@ export function setFeedback(state: RunnerState, step: WorkStep, record: SetRecor
     restTakenSec = taken.sec;
     const prevIdx = state.steps.findIndex((s) => s.id === stepIdOf(taken.prev));
     const rest = prevIdx >= 0 ? state.steps.slice(prevIdx + 1).find((s) => s.kind === 'rest') : undefined;
-    if (rest && rest.kind === 'rest') {
+    if (rest && rest.kind === 'rest' && !rest.transition) {
       restPlannedSec = rest.durationSec;
-      if (taken.sec > restPlannedSec * 1.5 + 20) {
+      if (!force && taken.sec > restPlannedSec * 1.5 + 20) {
         restAdvice = 'shorten';
         lines.push({ priority: 3, text: `Rested ${clock(taken.sec)} vs ${clock(restPlannedSec)} planned — the clock is the cue.`, tone: 'warn' });
       } else if (taken.sec < restPlannedSec * 0.6 && verdict === 'under') {
@@ -409,7 +492,7 @@ export function setFeedback(state: RunnerState, step: WorkStep, record: SetRecor
     if (hr.prevRecovery < hr.usualRecovery * 0.6) {
       lines.push({ priority: 3.5, text: `HR recovered only ${hr.prevRecovery} bpm after the last set vs your usual ${hr.usualRecovery} — take the full rest, and watch for a bad day.`, tone: 'warn' });
       cue ??= 'Take the full rest';
-    } else if (hr.prevRecovery > hr.usualRecovery * 1.3 && verdict === 'hit') {
+    } else if (!force && hr.prevRecovery > hr.usualRecovery * 1.3 && verdict === 'hit') {
       lines.push({ priority: 1.2, text: `HR recovered ${hr.prevRecovery} bpm after the last set (usual ${hr.usualRecovery}) — you have room; go closer next set.`, tone: 'good' });
     }
   }
@@ -428,7 +511,15 @@ export function setFeedback(state: RunnerState, step: WorkStep, record: SetRecor
   const workSec = (st: WorkStep) => (st.restPause ? undefined : mean(durations.filter((s) => s.slot === st.slot)) ?? sessionMean);
   const projectedMin = elapsedMin + estimateDurationSec(remaining, { targets, workSec }) / 60;
   const over = remaining.some((s) => s.kind === 'work') && projectedMin > targetMin + 2;
-  if (over) {
+  // Force: what to leave out when the slot is running out — the wheel, else the last block's remaining set.
+  const finalBlock = [...state.steps].reverse().find((s): s is WorkStep => s.kind === 'work')?.blockTitle;
+  const finalSets = remaining.filter((s): s is WorkStep => s.kind === 'work' && s.blockTitle === finalBlock && s.id !== step.id);
+  const leftOut = force && finalSets.length === 1 ? finalSets[0] : undefined;
+  const lateFirstSet = targetMin === 30 && step.blockTitle === finalBlock && elapsedMin >= 27;
+  const shortOnTime = !!leftOut && (projectedMin > targetMin + 1 || lateFirstSet);
+  if (force) {
+    if (shortOnTime) lines.push({ priority: 4, text: `About ${Math.round(projectedMin)} min at this pace. Leaving out the last ${leftOut!.name.toLowerCase()} is fine; don't rush.`, tone: 'info' });
+  } else if (over) {
     lines.push({
       priority: 4,
       text: `On pace for ~${Math.round(projectedMin)} min — tighten rests${state.flags.finisher ? ' or drop the finisher' : ''}, never the primary work.`,
@@ -445,16 +536,19 @@ export function setFeedback(state: RunnerState, step: WorkStep, record: SetRecor
       const allUnder = logged.every((s) => {
         const st = state.steps.find((x) => x.kind === 'work' && x.id === stepIdOf(s)) as WorkStep | undefined;
         const t = st ? targetFor(state, st) : undefined;
-        return t !== undefined && s.reps <= t - 2 && (s.rir ?? 0) <= 1;
+        return t !== undefined && s.reps <= t - (force ? 1 : 2) && (s.rir ?? (force ? 9 : 0)) <= 1;
       });
       if (allUnder) {
         badDaySuggested = true;
-        suggestion = { kind: 'bad-day', reason: 'Every set so far is 2+ reps under target at low RIR — switch to bad-day mode: ~3 RIR, no progression chase, and the session does not count against you.' };
+        suggestion = { kind: 'bad-day', reason: force ? 'Every set so far was short of its target and close to the limit. Hard-day mode: 3–4 RIR, and the session does not count either way.' : 'Every set so far is 2+ reps under target at low RIR — switch to bad-day mode: ~3 RIR, no progression chase, and the session does not count against you.' };
         lines.push({ priority: 5, text: 'Well under target on every set — bad day? Switch to ~3 RIR and keep moving.', tone: 'warn' });
       }
     }
   }
-  if (over && !suggestion && state.flags.finisher && state.steps.slice(state.index).some((s) => s.kind === 'work' && (s.restPause || PRESCRIPTIONS[s.slot] && isOptionalSlot(s.slot)))) {
+  if (shortOnTime && !suggestion) {
+    suggestion = { kind: 'drop-sets', slot: leftOut!.slot, value: 'time', reason: 'Not enough time. It is logged as such and does not count against you.' };
+  }
+  if (!force && over && !suggestion && state.flags.finisher && state.steps.slice(state.index).some((s) => s.kind === 'work' && (s.restPause || PRESCRIPTIONS[s.slot] && isOptionalSlot(s.slot)))) {
     suggestion = { kind: 'skip-finisher', reason: `Projected ~${Math.round(projectedMin)} min against a ${targetMin} min target — drop the finisher, keep the primary work.` };
   }
 
@@ -542,7 +636,7 @@ export function groupSlotsPure(sets: SetRecord[]): [string, SetRecord[]][] {
 }
 
 /** Rep PRs: best single set for a slot at the same variation and load, versus all earlier sets. */
-export function findPrsIn(sets: SetRecord[], previousSets: SetRecord[]): string[] {
+export function findPrsIn(sets: SetRecord[], previousSets: SetRecord[], variantId?: string): string[] {
   const out: string[] = [];
   for (const [slot, list] of groupSlotsPure(sets)) {
     if (slot.includes('.rp-')) continue;
@@ -552,7 +646,7 @@ export function findPrsIn(sets: SetRecord[], previousSets: SetRecord[]): string[
     const previous = previousSets.filter((s) => s.slot === slot && s.variationId === v && (s.loadKg ?? 0) === kg);
     if (previous.length === 0) continue;
     const prevBest = Math.max(...previous.map((s) => s.reps));
-    if (best > prevBest) out.push(`Rep PR on ${slotName(slot)}: ${best} reps${kg ? ` @ +${kg} kg` : ''} (previous best ${prevBest}).`);
+    if (best > prevBest) out.push(`Rep PR on ${slotName(slot, variantId)}: ${best} reps${kg ? ` @ +${kg} kg` : ''} (previous best ${prevBest}).`);
   }
   return out;
 }
@@ -565,11 +659,12 @@ export function sessionReview(input: ReviewInput): SessionReview {
   const overtime = durationMin > targetMin + 2;
   const previousSets = allSets.filter((s) => s.completedAt < session.startedAt && s.sessionId !== session.id);
   const flags = session.flags;
+  const force = isForceVariant(session.variantId);
 
   // Per slot
   const slots: ReviewSlot[] = [];
   for (const [slot, list] of groupSlotsPure(sets)) {
-    const p = PRESCRIPTIONS[slot] as Prescription | undefined;
+    const p = prescriptionFor(slot, session.variantId);
     const target = targets?.[slot];
     const reps = list.map((s) => s.reps);
     const restPause = slot.includes('.rp-');
@@ -596,6 +691,8 @@ export function sessionReview(input: ReviewInput): SessionReview {
     } else {
       note = 'No target recorded — this session sets the bar.';
     }
+    const skip = session.force?.skipped?.[movementOf(slot)!];
+    if (skip) note += skip === 'time' ? ' Rest left out: not enough time.' : ' Rest left out: form or fatigue.';
     const lastSame = previousSets.filter((s) => s.slot === slot);
     const lastSession = lastSame.length ? lastSame.reduce((a, b) => (b.completedAt > a.completedAt ? b : a)).sessionId : undefined;
     const lastVolume = lastSession !== undefined ? lastSame.filter((s) => s.sessionId === lastSession).reduce((a, s) => a + repsDone(s), 0) : undefined;
@@ -632,7 +729,7 @@ export function sessionReview(input: ReviewInput): SessionReview {
   // Volume vs the last normal session of the same template
   const totalReps = sets.reduce((a, s) => a + repsDone(s), 0);
   const lastNormal = sessions
-    .filter((s) => s.id !== session.id && s.endedAt && s.templateId === session.templateId && !s.flags.badDay && !s.flags.deload && s.startedAt < session.startedAt)
+    .filter((s) => s.id !== session.id && s.endedAt && s.templateId === session.templateId && isForceVariant(s.variantId) === force && (!force || s.variantId === session.variantId) && !s.flags.badDay && !s.flags.deload && s.startedAt < session.startedAt)
     .sort((a, b) => b.startedAt - a.startedAt)[0];
   let volumeDelta: SessionReview['volumeDelta'];
   if (lastNormal) {
@@ -642,29 +739,37 @@ export function sessionReview(input: ReviewInput): SessionReview {
 
   // RIR calibration
   const rirHints: string[] = [];
-  for (const s of slots) {
+  const close = sets.filter((s) => s.rir !== undefined && s.rir <= 1).length;
+  if (force && close > 0 && !flags.badDay && !flags.deload) {
+    rirHints.push(`${close} set${close > 1 ? 's' : ''} ended at 0–1 RIR. Stop with 2–3 clean reps left; those targets come down next time.`);
+  }
+  for (const s of force ? [] : slots) {
     if (s.restPause || !s.target) continue;
     const allConservative = s.reps.length > 0 && s.reps.every((r, i) => r >= (s.target![i] ?? s.target![s.target!.length - 1]) + 2 && (s.rir[i] ?? 0) >= 2);
     if (allConservative) rirHints.push(`${s.name}: every set 2+ over target at 2+ RIR — the target was too easy; the next one will be higher, and you can go closer to failure.`);
   }
   const failures = sets.filter((s) => !s.slot.includes('.rp-') && s.rir === 0).length;
-  if (session.templateId === 'A' && failures >= 2 && !flags.badDay && !flags.deload) {
+  if (!force && session.templateId === 'A' && failures >= 2 && !flags.badDay && !flags.deload) {
     rirHints.push(`${failures} strength sets taken to failure (0 RIR) — keep 1–2 RIR on Session A; failure costs recovery without buying strength.`);
   }
   const defaults = sets.filter((s) => !s.slot.includes('.rp-')).map((s) => {
     const p = PRESCRIPTIONS[s.slot];
     return p ? s.rir === effectiveRir(p, flags).min : false;
   });
-  if (defaults.length >= 4 && defaults.every(Boolean)) {
+  if (!force && defaults.length >= 4 && defaults.every(Boolean)) {
     rirHints.push('RIR was left at the default on every set — log it honestly; it drives next time\'s targets and the rest-pause pick.');
   }
 
-  const prs = findPrsIn(sets, previousSets);
-  const stalls = stallsOf(allSets, sessions, settings).filter((s) => templateOfKey(s.slot) === session.templateId);
+  const prs = findPrsIn(sets, previousSets, session.variantId);
+  const stalls = force ? [] : stallsOf(allSets, sessions, settings).filter((s) => templateOfKey(s.slot) === session.templateId);
 
   // Suggestions (none on a bad day: nothing counts)
   const suggestions: CoachSuggestion[] = [];
-  if (!flags.badDay && !flags.deload) {
+  if (force) {
+    if (!flags.badDay && !flags.deload && forceFatigue(exposuresOf(allSets, sessions))) {
+      suggestions.push({ kind: 'deload', reason: 'Several movements were too hard two sessions in a row. If you also feel run down, make it a reduced week: one set per movement at 3–4 RIR.' });
+    }
+  } else if (!flags.badDay && !flags.deload) {
     const deloadStall = stalls.find((s) => s.stall === 'deload');
     if (deloadStall) suggestions.push({ kind: 'deload', reason: `${deloadStall.name} has not progressed in 2 sessions — if recovery is normal, make next week a deload.` });
     if (durationMin > targetMin + 5 && flags.finisher) {
@@ -743,12 +848,12 @@ export function sessionReview(input: ReviewInput): SessionReview {
 
   const scored = slots.filter((s) => !s.restPause && s.target);
   const onTarget = scored.filter((s) => s.verdict === 'beat' || s.verdict === 'hit').length;
-  const parts = [`${template.shortName} in ${Math.round(durationMin)} min`];
+  const parts = [`${force ? 'Force session' : template.shortName} in ${Math.round(durationMin)} min`];
   if (scored.length) parts.push(`${onTarget}/${scored.length} exercises on target`);
   else if (slots.length) parts.push(`${slots.length} exercise${slots.length > 1 ? 's' : ''} logged`);
   if (prs.length) parts.push(`${prs.length} PR${prs.length > 1 ? 's' : ''}`);
   if (flags.badDay) parts.push('bad day — it does not count against you');
-  if (flags.deload) parts.push('deload');
+  if (flags.deload) parts.push(force ? 'reduced week' : 'deload');
 
   return {
     headline: parts.join(' · '),
@@ -844,7 +949,7 @@ export function trainingStats(sessions: SessionRecord[], sets: SetRecord[], sett
   const ws = weekStart(now);
   const perWeek: number[] = [];
   for (let w = 7; w >= 0; w--) perWeek.push(sessionsInWeek(sessions, ws - w * 7 * DAY).length);
-  const plannedPerWeek = 4;
+  const plannedPerWeek = settings.program === 'force' ? weekView(settings, sessions, [], now).entries.length + 1 : 4;
   const weeksTracked = firstAt === undefined ? 0 : Math.min(8, Math.floor((now - weekStart(firstAt)) / (7 * DAY)) + 1);
   const adherence = weeksTracked ? Math.min(1, perWeek.slice(-weeksTracked).reduce((a, b) => a + b, 0) / (plannedPerWeek * weeksTracked)) : 0;
 
@@ -861,12 +966,13 @@ export function trainingStats(sessions: SessionRecord[], sets: SetRecord[], sett
     };
   }
 
+  const forceIds = forceSessionIds(sessions);
   const workSets = sets.filter((s) => !s.slot.includes('.rp-') && s.rir !== undefined);
   const rir = {
     sets: workSets.length,
     atFailure: workSets.filter((s) => s.rir === 0).length,
     leftAtDefault: workSets.filter((s) => {
-      const p = PRESCRIPTIONS[s.slot];
+      const p = forceIds.has(s.sessionId) ? undefined : PRESCRIPTIONS[s.slot];
       return p ? s.rir === effectiveRir(p, { badDay: !!s.badDay, deload: !!s.deload }).min : false;
     }).length,
   };
@@ -874,15 +980,16 @@ export function trainingStats(sessions: SessionRecord[], sets: SetRecord[], sett
   const slots: SlotStats[] = [];
   for (const [slot, base] of Object.entries(PRESCRIPTIONS)) {
     if (slot.includes('.rp-')) continue;
-    const p = applyStage(base, settings);
-    const history = groupBySession(
-      sets.filter((s) => s.slot === slot),
-      sessions,
-    );
+    // A slot used by both programs is described in the one it was last trained in: their rep ranges don't compare.
+    const everything = sets.filter((s) => s.slot === slot);
+    const inForce = everything.length > 0 && forceIds.has(everything.reduce((a, b) => (b.completedAt > a.completedAt ? b : a)).sessionId);
+    const slotSets = everything.filter((s) => forceIds.has(s.sessionId) === inForce);
+    const p = inForce ? prescriptionFor(slot, 'force30-balanced')! : applyStage(base, settings);
+    const history = groupBySession(slotSets, sessions);
     if (!history.length) continue;
     const normal = history.filter((h) => !h.badDay && !h.deload).reverse(); // oldest first
     const all = [...history].reverse();
-    const bestSet = sets.filter((s) => s.slot === slot).reduce((a, s) => (s.reps > a.reps ? s : a));
+    const bestSet = slotSets.reduce((a, s) => (s.reps > a.reps ? s : a));
     const summary = (h: SlotSession) => ({
       score: Math.round(scoreOf(p, h) * 10) / 10,
       variationId: h.sets[0]?.variationId,
@@ -893,7 +1000,7 @@ export function trainingStats(sessions: SessionRecord[], sets: SetRecord[], sett
     const first = summary(basis[0]);
     const latest = summary(basis[basis.length - 1]);
     const trend: SlotStats['trend'] = latest.score > first.score + 0.3 ? 'up' : latest.score < first.score - 0.3 ? 'down' : 'flat';
-    const own = sets.filter((x) => x.slot === slot);
+    const own = slotSets;
     const weeklyVolume: number[] = [];
     for (let w = 11; w >= 0; w--) {
       const start = ws - w * 7 * DAY;
@@ -922,7 +1029,7 @@ export function trainingStats(sessions: SessionRecord[], sets: SetRecord[], sett
       latest,
       trend,
       timeline: basis.map((h) => ({ d: h.at, score: summary(h).score, meanReps: summary(h).meanReps, kg: h.sets[0]?.loadKg || undefined, v: h.sets[0]?.variationId })),
-      stall: detectStall(p, [...normal].reverse().slice(0, 6)),
+      stall: inForce ? undefined : detectStall(p, [...normal].reverse().slice(0, 6)),
       weeklyVolume,
       meanSetSec: durations.length ? Math.round(durations.reduce((a, b) => a + b, 0) / durations.length) : undefined,
       meanRestSec: rests.length ? Math.round(rests.reduce((a, b) => a + b, 0) / rests.length) : undefined,

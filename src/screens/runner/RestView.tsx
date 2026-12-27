@@ -32,11 +32,11 @@ export function RestView(props: { state: RunnerState; step: RestStep; dispatch: 
   const buzzed = useRef(false);
 
   useEffect(() => {
-    if (overtime && !buzzed.current) {
+    if (overtime && !step.transition && !buzzed.current) {
       buzzed.current = true;
       navigator.vibrate?.([250, 120, 250]);
     }
-  }, [overtime]);
+  }, [overtime, step.transition]);
 
   const strapState = useStrap();
   const settings = { ...DEFAULT_SETTINGS, ...((useLiveQuery(() => db.kv.get('settings'), [])?.value as Partial<Settings> | undefined) ?? {}) };
@@ -50,15 +50,23 @@ export function RestView(props: { state: RunnerState; step: RestStep; dispatch: 
   const cue = note?.claude?.cue ?? note?.rule?.cue;
 
   return (
-    <div className={`rest-grid three${overtime ? ' overtime' : ''}`}>
+    <div className={`rest-grid three${overtime && !step.transition ? ' overtime' : ''}`}>
       <section className="rest-timer">
         <div className="section-title">{step.label}</div>
+        {step.transition ? (
+          <div className="stack tight" style={{ textAlign: 'center' }}>
+            <div className="ring-time num">Block done</div>
+            <div className="muted">Change station and set up, no timer. Start when you are ready.</div>
+          </div>
+        ) : (
         <TimerRing progress={overtime ? 1 : 1 - remaining / Math.max(1, total)} color={overtime ? 'var(--accent)' : 'var(--rest)'} size={360}>
           <div>
             <div className="ring-time num">{overtime ? 'Go' : formatClock(Math.ceil(remaining))}</div>
             <div className="muted num">{overtime ? `${formatClock(-remaining)} over` : `of ${formatClock(total)}`}</div>
           </div>
         </TimerRing>
+        )}
+        {!step.transition && (
         <div className="row" style={{ gap: 12 }}>
           <button className="btn" onClick={() => dispatch({ type: 'adjustRest', deltaSec: -15 })}>
             −15 s
@@ -67,8 +75,9 @@ export function RestView(props: { state: RunnerState; step: RestStep; dispatch: 
             +15 s
           </button>
         </div>
+        )}
         <button className={`btn huge block ${go ? 'primary' : ''}`} onClick={() => dispatch({ type: 'next', now: Date.now() })}>
-          <IconSkip width={26} height={26} /> {go ? 'Start next set' : 'Skip rest'}
+          <IconSkip width={26} height={26} /> {step.transition ? 'Start next block' : go ? 'Start next set' : 'Skip rest'}
         </button>
         <RestHr state={state} />
         {guided && !go && <div className="faint" style={{ fontSize: 13 }}>HR-guided: green once HR ≤ {Math.round(hrMaxOf(settings) * 0.65)} bpm</div>}
@@ -117,7 +126,7 @@ export function RestView(props: { state: RunnerState; step: RestStep; dispatch: 
             const same = prev && prev.slot !== next.slot ? false : true;
             return (
               <div className="weight-callout">
-                <span>{same ? 'Weight' : 'Set weights to'}</span>
+                <span>{same ? 'Weight' : 'Set weights to'}{state.force && next.perSide ? ' (total)' : ''}</span>
                 <b className="num">{kg} kg</b>
               </div>
             );

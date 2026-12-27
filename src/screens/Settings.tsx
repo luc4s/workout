@@ -1,10 +1,12 @@
 import { useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { PRESCRIPTIONS, PULLUP_ROADMAP, templateOfKey } from '../data/program';
+import { ORIGINAL_SLOTS, PRESCRIPTIONS, PULLUP_ROADMAP, templateOfKey } from '../data/program';
 import { db, DEFAULT_SETTINGS, saveSettings, type Settings } from '../db/db';
 import { downloadJson, exportBackup, importBackup } from '../db/backup';
 import { Chips, Note, Stepper, ToggleRow } from '../components/controls';
 import { labelOf } from '../logic/schedule';
+import { forceStep } from '../logic/force';
 import { CoachSettingsCard } from './coach/CoachSettingsCard';
 import { StrapSettingsCard } from './hr/StrapSettingsCard';
 import { RowerSettingsCard } from './rower/RowerSettingsCard';
@@ -16,8 +18,10 @@ export default function SettingsScreen() {
   const [message, setMessage] = useState<{ kind: 'good' | 'warn'; text: string }>();
   const fileRef = useRef<HTMLInputElement>(null);
 
-  const variationSlots = Object.values(PRESCRIPTIONS).filter((p) => p.variations);
-  const loadSlots = Object.values(PRESCRIPTIONS).filter((p) => p.loadable || p.variations?.some((v) => v.loadable));
+  // Force keeps its settings in the logs, so only the original program's slots are listed.
+  const original = ORIGINAL_SLOTS.map((k) => PRESCRIPTIONS[k]);
+  const variationSlots = original.filter((p) => p.variations);
+  const loadSlots = original.filter((p) => p.loadable || p.variations?.some((v) => v.loadable));
 
   return (
     <div className="page">
@@ -27,6 +31,30 @@ export default function SettingsScreen() {
 
       <div className="grid grid-2" style={{ alignItems: 'start' }}>
         <div className="card stack">
+          <div className="section-title">Strength plan</div>
+          <Chips
+            options={[
+              { id: 'force', label: 'Force (3 × 30 or 2 × 45)' },
+              { id: 'standard', label: 'Original program' },
+            ]}
+            value={s.program === 'force' ? 'force' : 'standard'}
+            onChange={(v) => saveSettings({ program: v })}
+          />
+          <div className="faint" style={{ fontSize: 14 }}>
+            Decides what Today proposes. Logs are kept either way, and each plan has its own progression.
+          </div>
+          {s.program === 'force' && (
+            <>
+              <Link to="/week" className="btn small" style={{ alignSelf: 'flex-start' }}>
+                Plan the week
+              </Link>
+              <div className="section-title">Force: smallest step, upper body</div>
+              <Chips options={[0.5, 1, 1.25, 2, 2.5].map((v) => ({ id: String(v), label: `${v} kg` }))} value={String(forceStep('dip', s))} onChange={(v) => saveSettings({ forceStepUpper: Number(v) })} />
+              <div className="section-title">Force: smallest step, legs (total load)</div>
+              <Chips options={[1, 2, 2.5, 5].map((v) => ({ id: String(v), label: `${v} kg` }))} value={String(forceStep('bss', s))} onChange={(v) => saveSettings({ forceStepLegs: Number(v) })} />
+            </>
+          )}
+          <div className="divider" />
           <div className="section-title">You</div>
           <div className="grid" style={{ gridTemplateColumns: '1fr 1fr', gap: 16 }}>
             <Stepper
@@ -138,7 +166,7 @@ export default function SettingsScreen() {
       <CoachSettingsCard />
 
       <div className="card stack">
-        <div className="section-title">Current variations</div>
+        <div className="section-title">Current variations{s.program === 'force' ? ' (original program)' : ''}</div>
         <div className="faint" style={{ fontSize: 14 }}>
           Updated automatically when you log a set; progression suggestions move you along the chain.
         </div>
@@ -165,7 +193,7 @@ export default function SettingsScreen() {
       </div>
 
       <div className="card stack">
-        <div className="section-title">Current weights (added kg)</div>
+        <div className="section-title">Current weights (added kg{s.program === 'force' ? ', original program' : ''})</div>
         <div className="faint" style={{ fontSize: 14 }}>
           Updated automatically from what you log, and shown in the weight checklist before each session.
         </div>

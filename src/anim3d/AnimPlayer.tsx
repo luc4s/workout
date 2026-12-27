@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ExerciseId } from '../data/types';
+import { hasAnimation } from '../data/exercises';
 import { IconPause, IconPlay } from '../components/icons';
 import { captionAt, loadAnim, type LoadedAnim } from './load';
 import type { AnimMeta, ViewName } from './spec';
@@ -38,6 +39,13 @@ export function AnimPlayer(props: {
   className?: string;
 }) {
   const { exerciseId, faultId, controls, showPhase = true, still, className } = props;
+  if (!hasAnimation(exerciseId)) {
+    return (
+      <div className={`figure ${className ?? ''}`}>
+        <div className="stage no-anim">No animation yet. Use the written guide.</div>
+      </div>
+    );
+  }
   return (
     <div className={`figure${faultId ? ' fault' : ''} ${className ?? ''}`}>
       {still !== undefined ? (

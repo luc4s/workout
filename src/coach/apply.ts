@@ -2,14 +2,19 @@
  * Maps an accepted coach suggestion to an existing app mechanism. Nothing here is new behaviour:
  * setup presets, runner actions, settings — the same things the user could tap by hand.
  */
+import { isForceVariant, movementOf } from '../data/force';
 import { PRESCRIPTIONS } from '../data/program';
 import type { TemplateId } from '../data/types';
-import { saveSettings, type Settings } from '../db/db';
+import { db, saveSettings, type Settings } from '../db/db';
 import type { CoachSuggestion } from '../logic/coach';
 import { restPauseLabel, variationOf } from '../logic/progression';
 import type { RunnerAction, RunnerState } from '../logic/runner';
+import { forceStep } from '../logic/force';
+import { addDays, nextEntry, patchWeek, weekView } from '../logic/forceWeek';
+import { weekStart } from '../logic/schedule';
 import { setSessionFlags } from '../logic/session';
 import { isOptionalSlot, remainingSetsOf, type WorkStep } from '../logic/steps';
+import { rxInSession } from '../logic/targets';
 import { mergeCoachNext } from './store';
 
 export type ApplyScope = 'home' | 'runner' | 'summary';
@@ -24,6 +29,8 @@ export interface ApplyContext {
   settings: Settings;
   /** Template the suggestion is about (home: the recommended one; runner / summary: the session's). */
   templateId: TemplateId;
+  /** Its variant: Force sessions have their own setup screen and rules. */
+  variantId?: string;
   navigate?: (to: string, opts?: { state?: unknown }) => void;
   dispatch?: (a: RunnerAction) => void;
   state?: RunnerState;
@@ -31,6 +38,11 @@ export interface ApplyContext {
 
 export function suggestionId(s: CoachSuggestion): string {
   return `${s.kind}:${s.slot ?? ''}:${s.value ?? ''}`;
+}
+
+/** Setup screen of a session; a Force variant travels in the URL so that a reload keeps it. */
+export function setupPath(templateId: TemplateId, variantId?: string): string {
+  return `/setup/${templateId}${isForceVariant(variantId) ? `?v=${variantId}` : ''}`;
 }
 
 const name = (slot?: string) => (slot ? (slot.includes('.rp-') ? restPauseLabel(PRESCRIPTIONS[slot]) : PRESCRIPTIONS[slot]?.name ?? slot) : '');
@@ -62,7 +74,16 @@ export function suggestionLabel(s: CoachSuggestion): string {
 }
 
 /** Whether the suggestion can be applied in this scope / state (e.g. no mid-session deload). */
-export function canApply(s: CoachSuggestion, scope: ApplyScope, state?: RunnerState): boolean {
+export function canApply(s: CoachSuggestion, scope: ApplyScope, state?: RunnerState, forcePlan = false): boolean {
+  if (state?.force) {
+    // Force has no finisher, and only the settings of this session's own movements can change.
+    if (s.kind === 'skip-finisher') return false;
+    if (s.kind === 'variation' && !(s.slot && rxInSession(state, s.slot)?.variations?.some((v) => v.id === s.value))) return false;
+  } else if (forcePlan && scope !== 'runner') {
+    // Its settings come from the logs and its sessions from the week plan, not from these remembered values.
+    if (['load', 'variation', 'hold', 'skip-finisher'].includes(s.kind)) return false;
+    if (s.kind === 'switch-session' && s.value !== 'row') return false;
+  }
   switch (s.kind) {
     case 'deload':
       return scope !== 'runner';
@@ -89,6 +110,14 @@ export async function applySuggestion(s: CoachSuggestion, scope: ApplyScope, ctx
   const kg = typeof s.value === 'number' ? s.value : Number(s.value);
   switch (s.kind) {
     case 'deload':
+      if (ctx.settings.program === 'force') {
+        // One set per movement for the rest of this week, or next week when this one is done.
+        const now = Date.now();
+        const view = weekView(ctx.settings, await db.sessions.toArray(), [], now);
+        const later = !nextEntry(view);
+        await saveSettings({ forceWeeks: patchWeek(ctx.settings, later ? addDays(weekStart(now), 7) : now, { reduced: true }) });
+        return `${later ? 'Next week' : 'The rest of this week'} is a reduced week: one set per movement at 3–4 RIR.`;
+      }
       if (scope === 'home') ctx.navigate?.(`/setup/${ctx.templateId}`, { state: { flags: { deload: true } } });
       else await mergeCoachNext({ flags: { deload: true } });
       return scope === 'home' ? 'Setting up a deload session.' : 'Next session will be set up as a deload.';
@@ -96,12 +125,12 @@ export async function applySuggestion(s: CoachSuggestion, scope: ApplyScope, ctx
       if (scope === 'runner' && ctx.state) {
         ctx.dispatch?.({ type: 'setFlags', flags: { badDay: true }, now: Date.now() });
         await setSessionFlags(ctx.state.sessionId, { badDay: true });
-        return 'Bad-day mode: ~3 RIR from here, this session will not count against progression.';
+        return `Bad-day mode: ${ctx.state.force ? '3–4' : '~3'} RIR from here, this session will not count against progression.`;
       }
-      ctx.navigate?.(`/setup/${ctx.templateId}`, { state: { flags: { badDay: true } } });
+      ctx.navigate?.(setupPath(ctx.templateId, ctx.variantId), { state: { flags: { badDay: true } } });
       return 'Setting up a bad-day session.';
     case 'drop-sets':
-      ctx.dispatch?.({ type: 'dropRemaining', slot: s.slot! });
+      ctx.dispatch?.({ type: 'dropRemaining', slot: s.slot!, ...(s.value === 'time' ? { reason: 'time' as const } : {}) });
       return `Remaining ${name(s.slot)} sets skipped.${nothingAfter(ctx.state, (st) => st.slot === s.slot) ? ' That was the last set — finish when ready.' : ''}`;
     case 'hold':
       await mergeCoachNext({ holds: [s.slot!] });
@@ -113,7 +142,8 @@ export async function applySuggestion(s: CoachSuggestion, scope: ApplyScope, ctx
       return `${name(s.slot)}: ${variationOf(PRESCRIPTIONS[s.slot!], id)?.name ?? id} selected.`;
     }
     case 'load': {
-      const step = ctx.settings.loadStep || 2.5;
+      const m = ctx.state?.force ? movementOf(s.slot!) : undefined;
+      const step = m ? forceStep(m, ctx.settings) : ctx.settings.loadStep || 2.5;
       const rounded = Math.round(kg / step) * step;
       if (scope === 'runner') ctx.dispatch?.({ type: 'plan', slot: s.slot!, plan: { loadKg: rounded } });
       else await saveSettings({ loads: { ...ctx.settings.loads, [s.slot!]: rounded } });
