@@ -235,12 +235,14 @@ export function WorkView(props: {
         )}
 
         {step.perSide ? (
-          <div className="grid" style={{ gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-            <Stepper label="Weaker leg" value={form.left} onChange={(v) => setForm((f) => ({ ...f, left: v }))} hint="first" hit={target !== undefined && form.left >= target} />
-            <Stepper label="Other leg" value={form.right} onChange={(v) => setForm((f) => ({ ...f, right: v }))} hint={movement && form.right === 0 ? 'not done: set incomplete' : 'match reps'} hit={target !== undefined && form.right >= target} />
+          <div className="reps-entry two">
+            <Stepper big label="Weaker leg · first" value={form.left} onChange={(v) => setForm((f) => ({ ...f, left: v }))} hint={null} hit={target !== undefined && form.left >= target} />
+            <Stepper big label={movement && form.right === 0 ? 'Other leg · not done' : 'Other leg · match reps'} value={form.right} onChange={(v) => setForm((f) => ({ ...f, right: v }))} hint={null} hit={target !== undefined && form.right >= target} />
           </div>
         ) : (
-          <Stepper label="Reps" value={form.reps} onChange={(v) => setForm((f) => ({ ...f, reps: v }))} hint={repsHint} hit={target !== undefined && form.reps >= target} />
+          <div className="reps-entry">
+            <Stepper big label="Reps" value={form.reps} onChange={(v) => setForm((f) => ({ ...f, reps: v }))} hint={repsHint} hit={target !== undefined && form.reps >= target} />
+          </div>
         )}
 
         {loadable && (

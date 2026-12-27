@@ -10,14 +10,17 @@ export function Stepper(props: {
   min?: number;
   max?: number;
   unit?: string;
+  /** Leave undefined to keep its line free (no jump when it appears); null when there is never one. */
   hint?: ReactNode;
   hit?: boolean;
   format?: (v: number) => string;
+  /** The main control of its screen: larger buttons and number. */
+  big?: boolean;
 }) {
-  const { label, value, onChange, step = 1, min = 0, max = 999, unit, hint, hit, format } = props;
+  const { label, value, onChange, step = 1, min = 0, max = 999, unit, hint, hit, format, big } = props;
   const set = (v: number) => onChange(Math.max(min, Math.min(max, Math.round(v * 100) / 100)));
   return (
-    <div className={`stepper${hit ? ' target-hit' : ''}`}>
+    <div className={`stepper${hit ? ' target-hit' : ''}${big ? ' big' : ''}`}>
       <div className="label">{label}</div>
       <div className="controls">
         <button type="button" aria-label={`Decrease ${label}`} onClick={() => set(value - step)}>
@@ -31,7 +34,7 @@ export function Stepper(props: {
           +
         </button>
       </div>
-      <div className="hint">{hint}</div>
+      {hint !== null && <div className="hint">{hint}</div>}
     </div>
   );
 }

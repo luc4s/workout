@@ -1134,3 +1134,48 @@
   background: var(--surface);
   box-shadow: var(--shadow);
 }
+
+/* Reps are what you tap after every set: they take the free height of the log card, up to a cap. */
+.reps-entry {
+  flex: 1 0 auto;
+  max-height: 150px;
+  display: grid;
+  gap: 12px;
+}
+
+.reps-entry.two {
+  grid-template-columns: 1fr 1fr;
+}
+
+.runner .stepper.big .label {
+  white-space: nowrap;
+}
+
+.runner .stepper.big .controls {
+  flex: 1;
+  align-items: stretch;
+  max-width: none;
+  grid-template-columns: minmax(64px, 1fr) minmax(56px, 1.2fr) minmax(64px, 1fr);
+}
+
+.runner .stepper.big button {
+  height: auto;
+  min-height: 72px;
+  font-size: 36px;
+}
+
+.runner .stepper.big .value {
+  align-self: center;
+  font-size: 48px;
+}
+
+.runner .reps-entry.two .stepper.big .value {
+  font-size: 36px;
+}
+
+@media (max-height: 760px) and (orientation: landscape) {
+  .runner .stepper.big button {
+    min-height: 58px;
+    font-size: 32px;
+  }
+}
