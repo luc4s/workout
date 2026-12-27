@@ -17,6 +17,7 @@ export function HrBadge() {
       <span className="hr-badge num" style={{ color: ZONE_COLORS[z] }} title={`Zone ${z} of 5`}>
         ♥ {st.bpm}
         {st.contact === false ? ' ?' : ''}
+        {st.ecg === 'on' && <span className="hr-ecg"> ECG</span>}
       </span>
     );
   }

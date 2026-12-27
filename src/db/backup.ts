@@ -1,3 +1,4 @@
+import { pruneEcg } from './ecg';
 import { db, isCoachKey, KCAL_BACKFILL_KEY, type SessionRecord, type SetRecord } from './db';
 
 export interface BackupFile {
@@ -43,11 +44,16 @@ export async function importBackup(data: unknown): Promise<{ sessions: number; s
     await db.kv.bulkPut(backup.kv.filter((r) => !isCoachKey(r.key) && r.key !== KCAL_BACKFILL_KEY));
     await db.kv.bulkPut(coachRows);
   });
+  // ECG recordings are not in backups: those of sessions that are no longer here go with them.
+  await pruneEcg(backup.sessions).catch(() => undefined);
   return { sessions: backup.sessions.length, sets: backup.sets.length };
 }
 
 export function downloadJson(data: unknown, filename: string) {
-  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+  downloadBlob(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }), filename);
+}
+
+export function downloadBlob(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;

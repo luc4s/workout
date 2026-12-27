@@ -66,6 +66,11 @@ backups. Every change must keep that data working with **no migration step**:
   of the recording, the live state and the readiness check.
 - Profile fields that feed estimates (sex, birth year, body weight, resting HR) show as unset until
   stored — never display a default as if it were saved. `saveProfile` saves and backfills calories.
+- Raw ECG (`Settings.ecgRecord`, default off) lives in its own database `workout-ecg` (`src/db/ecg.ts`):
+  never in `SessionRecord`, the JSON backup or anything sent to Claude. It goes when its session goes. No
+  failure of it may affect heart rate, logging or finishing a session (`src/hr/ecg.ts`).
+- An ECG stream that is started must be stopped (an H10 left streaming drains its battery): keep the stop
+  on session end, `disconnect()` and `pagehide`, and the `ecg-streaming` flag that stops a leftover one.
 - HR maths stays in `src/hr/metrics.ts` as pure functions with tests; formulas and their limits are
   documented in the README (*Heart rate*) — keep the UI wording honest about estimates.
 

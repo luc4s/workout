@@ -5,6 +5,7 @@ import { reconnectSupport, strap } from '../../hr/ble';
 import { useStrap } from '../../hr/useHeartRate';
 import { rower } from '../../rower/ble';
 import { useRower } from '../../rower/useRower';
+import { EcgStatusNote } from './Ecg';
 import { fmtPace } from '../../logic/rowing';
 
 /**
@@ -41,6 +42,7 @@ export function DevicesCard({ rowing }: { rowing: boolean }) {
         error={hr.error}
         onConnect={() => strap.connect(s?.strapName)}
       />
+      <EcgStatusNote settings={s} />
       {rowing && (
         <DeviceRow
           label="Rowing machine"

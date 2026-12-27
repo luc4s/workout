@@ -3,6 +3,8 @@ import { Link } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { ORIGINAL_SLOTS, PRESCRIPTIONS, PULLUP_ROADMAP, templateOfKey } from '../data/program';
 import { db, DEFAULT_SETTINGS, saveSettings, type Settings } from '../db/db';
+import { ecgDb } from '../db/ecg';
+import { ecgRecorder } from '../hr/ecg';
 import { downloadJson, exportBackup, importBackup } from '../db/backup';
 import { Chips, Note, Stepper, ToggleRow } from '../components/controls';
 import { labelOf } from '../logic/schedule';
@@ -135,7 +137,7 @@ export default function SettingsScreen() {
                 if (!file) return;
                 try {
                   const json = JSON.parse(await file.text());
-                  if (!confirm('Importing replaces all data on this device with the backup. Continue?')) return;
+                  if (!confirm('Importing replaces all data on this device with the backup. Raw ECG recordings of sessions that are not in the backup are deleted. Continue?')) return;
                   const res = await importBackup(json);
                   setMessage({ kind: 'good', text: `Imported ${res.sessions} sessions and ${res.sets} sets.` });
                 } catch (err) {
@@ -149,8 +151,9 @@ export default function SettingsScreen() {
           <button
             className="btn danger"
             onClick={async () => {
-              if (!confirm('Delete ALL sessions, sets, settings and the coach API key on this device?')) return;
-              await Promise.all([db.sessions.clear(), db.sets.clear(), db.kv.clear()]);
+              if (!confirm('Delete ALL sessions, sets, raw ECG recordings, settings and the coach API key on this device?')) return;
+              await ecgRecorder.stop();
+              await Promise.all([db.sessions.clear(), db.sets.clear(), db.kv.clear(), ecgDb.chunks.clear()]);
               setMessage({ kind: 'warn', text: 'All data deleted.' });
             }}
           >

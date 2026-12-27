@@ -275,6 +275,11 @@
   padding: 0 6px;
 }
 
+.hr-ecg {
+  font-size: 11px;
+  color: var(--text-3);
+}
+
 .hr-badge.btn.small {
   font-size: 13px;
   font-weight: 650;

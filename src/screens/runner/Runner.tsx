@@ -15,6 +15,7 @@ import { WarmupView } from './WarmupView';
 import { IntervalView } from './IntervalView';
 import { StepList } from './StepList';
 import { useCoachNotes } from './useCoachNotes';
+import { ecgRecorder } from '../../hr/ecg';
 import { recorder } from '../../hr/recorder';
 import { strap } from '../../hr/ble';
 import { HrBadge } from '../hr/HrBadge';
@@ -55,6 +56,7 @@ function RunnerInner({ initial }: { initial: RunnerState }) {
   // After a reload the strap is reconnected silently when the browser already knows it.
   useEffect(() => {
     recorder.start(state.sessionId);
+    void ecgRecorder.start(state.sessionId);
     if (state.templateId === 'row') rowerRecorder.start(state.sessionId);
     getSettings().then((s) => {
       if (s.strapName) strap.autoConnect(s.strapName);

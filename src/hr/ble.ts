@@ -1,4 +1,5 @@
 import { isPlausibleSample } from './metrics';
+import { ECG_START, ECG_STOP, OP_START, OP_STOP, parseControl, parseEcg, PMD_ALREADY, PMD_CONTROL, PMD_DATA, PMD_OK, PMD_SERVICE, pmdError } from './pmd';
 
 /**
  * Web Bluetooth client for a heart-rate strap (Polar H10 or any strap with the standard
@@ -51,10 +52,54 @@ export interface StrapState {
   battery?: number;
   lastAt?: number;
   error?: string;
+  /** Raw ECG (Polar H10), known once connected. */
+  ecg?: EcgStatus;
+  ecgError?: string;
 }
+
+/**
+ * `blocked`: the strap was paired before the app asked for ECG, so the browser refuses it until it is
+ * paired again. `unsupported`: this strap has no ECG stream. `on` only once samples arrive.
+ */
+export type EcgStatus = 'blocked' | 'unsupported' | 'ready' | 'starting' | 'on' | 'error';
+
+export interface EcgFrame {
+  uv: number[];
+  /** Strap clock at the last sample, ms. */
+  sensorMs: number;
+  at: number;
+  /** First packet since the stream was started. */
+  first: boolean;
+}
+
+const PICKER: RequestDeviceOptions = { filters: [{ services: ['heart_rate'] }], optionalServices: ['battery_service', PMD_SERVICE] };
+
+/**
+ * Set while an ECG stream may be running on the strap. An H10 left streaming stays awake until its
+ * battery is empty (Polar's known issue), so a stream cut by a crash is stopped at the next connection.
+ */
+const ECG_FLAG = 'ecg-streaming';
+const ecgFlag = {
+  get: () => {
+    try {
+      return localStorage.getItem(ECG_FLAG) !== null;
+    } catch {
+      return false;
+    }
+  },
+  set: (on: boolean) => {
+    try {
+      if (on) localStorage.setItem(ECG_FLAG, '1');
+      else localStorage.removeItem(ECG_FLAG);
+    } catch {
+      /* no storage */
+    }
+  },
+};
 
 type SampleListener = (s: HrSample) => void;
 type StateListener = (s: StrapState) => void;
+type EcgListener = (f: EcgFrame) => void;
 
 export function isBluetoothSupported(): boolean {
   return typeof navigator !== 'undefined' && !!navigator.bluetooth;
@@ -119,6 +164,15 @@ class Strap {
   private retryTimer?: ReturnType<typeof setTimeout>;
   private retries = 0;
   private stopWatch?: () => void;
+  private ecgListeners = new Set<EcgListener>();
+  private wantEcg = false;
+  /** Disconnecting: the stream is stopped first, whatever is wanted. */
+  private ecgHold = false;
+  private ecgActive = false;
+  private ecgFirst = false;
+  private ecgQueue: Promise<void> = Promise.resolve();
+  private pmd?: { control: BluetoothRemoteGATTCharacteristic; data: BluetoothRemoteGATTCharacteristic };
+  private onReply?: (r: { op: number; status: number }) => void;
 
   onSample(fn: SampleListener): () => void {
     this.sampleListeners.add(fn);
@@ -151,13 +205,44 @@ class Strap {
     try {
       let device = await this.knownDevice(knownName);
       if (!device) {
-        device = await navigator.bluetooth.requestDevice({ filters: [{ services: ['heart_rate'] }], optionalServices: ['battery_service'] });
+        device = await navigator.bluetooth.requestDevice(PICKER);
       }
       await this.attach(device);
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       this.wantConnected = false;
       this.set({ status: 'off', error: /cancel/i.test(message) ? undefined : message });
+    }
+  }
+
+  /**
+   * Show the picker for a strap that is already known: the only way to be allowed its ECG when it was
+   * paired without. Needs a user gesture. Cancelling goes back to the strap as it was.
+   */
+  async pairAgain(): Promise<void> {
+    if (!isBluetoothSupported()) return;
+    this.stopWatching();
+    const old = this.device;
+    this.wantConnected = false;
+    this.drop();
+    this.set({ status: 'connecting', error: undefined, bpm: undefined });
+    let device: BluetoothDevice | undefined;
+    try {
+      // Straight after the tap, before anything is awaited.
+      device = await navigator.bluetooth.requestDevice(PICKER);
+    } catch {
+      device = old;
+    }
+    if (!device) {
+      this.set({ status: 'off' });
+      return;
+    }
+    this.wantConnected = true;
+    try {
+      await this.attach(device);
+    } catch (e) {
+      this.wantConnected = false;
+      this.set({ status: 'off', error: e instanceof Error ? e.message : String(e) });
     }
   }
 
@@ -236,6 +321,8 @@ class Strap {
 
   private async attach(device: BluetoothDevice) {
     this.device = device;
+    this.ecgHold = false;
+    this.resetEcg();
     device.addEventListener('gattserverdisconnected', this.onDisconnected);
     const server = device.gatt!.connected ? device.gatt! : await device.gatt!.connect();
     const hr = await server.getPrimaryService('heart_rate');
@@ -244,7 +331,144 @@ class Strap {
     await ch.startNotifications();
     this.retries = 0;
     this.set({ status: 'on', deviceName: device.name, error: undefined });
-    this.readBattery(server).catch(() => undefined);
+    // One GATT request at a time: the ECG only after the battery.
+    void this.readBattery(server)
+      .catch(() => undefined)
+      .then(() => this.syncEcg());
+  }
+
+  /* ---------------- raw ECG ---------------- */
+
+  onEcg(fn: EcgListener): () => void {
+    this.ecgListeners.add(fn);
+    return () => this.ecgListeners.delete(fn);
+  }
+
+  /** Ask for the ECG stream (or stop it); it also starts again after a reconnection. Never throws. */
+  setEcg(on: boolean): Promise<void> {
+    this.wantEcg = on;
+    return this.syncEcg();
+  }
+
+  private resetEcg() {
+    this.pmd = undefined;
+    this.ecgActive = false;
+    if (this.state.ecg) this.set({ ecg: undefined, ecgError: undefined });
+  }
+
+  private syncEcg(): Promise<void> {
+    this.ecgQueue = this.ecgQueue.then(async () => {
+      try {
+        await this.applyEcg();
+      } catch (e) {
+        if (this.device?.gatt?.connected) this.set({ ecg: 'error', ecgError: e instanceof Error ? e.message : String(e) });
+      }
+    });
+    return this.ecgQueue;
+  }
+
+  private async applyEcg() {
+    const server = this.device?.gatt;
+    if (!server?.connected || this.state.status !== 'on') return;
+    if (!this.pmd) {
+      if (this.state.ecg === 'blocked' || this.state.ecg === 'unsupported') return;
+      let service: BluetoothRemoteGATTService;
+      try {
+        service = await server.getPrimaryService(PMD_SERVICE);
+      } catch (e) {
+        const name = (e as { name?: string } | undefined)?.name;
+        if (name === 'NetworkError') throw e;
+        this.set({ ecg: name === 'SecurityError' ? 'blocked' : 'unsupported' });
+        return;
+      }
+      this.pmd = { control: await service.getCharacteristic(PMD_CONTROL), data: await service.getCharacteristic(PMD_DATA) };
+      this.set({ ecg: 'ready', ecgError: undefined });
+    }
+    const want = this.wantEcg && !this.ecgHold;
+    if (want && !this.ecgActive) {
+      const { control, data } = this.pmd;
+      this.set({ ecg: 'starting', ecgError: undefined });
+      control.addEventListener('characteristicvaluechanged', this.onControl);
+      data.addEventListener('characteristicvaluechanged', this.onEcgData);
+      await control.startNotifications();
+      await data.startNotifications();
+      ecgFlag.set(true);
+      this.ecgFirst = true;
+      this.ecgActive = true;
+      let status = await this.command(ECG_START, OP_START);
+      if (status === PMD_ALREADY) {
+        // Left running by an earlier connection: start it afresh for this one.
+        await this.command(ECG_STOP, OP_STOP);
+        this.ecgFirst = true;
+        status = await this.command(ECG_START, OP_START);
+      }
+      if (status !== PMD_OK && status !== PMD_ALREADY) {
+        this.ecgActive = false;
+        ecgFlag.set(false);
+        throw new Error(pmdError(status));
+      }
+    } else if (!want && (this.ecgActive || ecgFlag.get())) {
+      const { control } = this.pmd;
+      if (!this.ecgActive) {
+        control.addEventListener('characteristicvaluechanged', this.onControl);
+        await control.startNotifications();
+      }
+      this.ecgActive = false;
+      await this.command(ECG_STOP, OP_STOP);
+      ecgFlag.set(false);
+      this.set({ ecg: 'ready', ecgError: undefined });
+    }
+  }
+
+  /** Write to the control point and wait for the strap's answer. */
+  private async command(bytes: Uint8Array, op: number): Promise<number> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const reply = new Promise<number>((resolve, reject) => {
+      timer = setTimeout(() => reject(new Error('The strap did not answer.')), 5000);
+      this.onReply = (r) => {
+        if (r.op === op) resolve(r.status);
+      };
+    });
+    reply.catch(() => undefined);
+    try {
+      await this.pmd!.control.writeValueWithResponse(bytes);
+      return await reply;
+    } finally {
+      clearTimeout(timer);
+      this.onReply = undefined;
+    }
+  }
+
+  private onControl = (ev: Event) => {
+    const v = (ev.target as BluetoothRemoteGATTCharacteristic).value;
+    const r = v && parseControl(v);
+    if (r) this.onReply?.(r);
+  };
+
+  private onEcgData = (ev: Event) => {
+    const v = (ev.target as BluetoothRemoteGATTCharacteristic).value;
+    const p = v && parseEcg(v);
+    if (!p || !this.ecgActive) return;
+    const frame: EcgFrame = { ...p, at: Date.now(), first: this.ecgFirst };
+    this.ecgFirst = false;
+    if (this.state.ecg !== 'on') this.set({ ecg: 'on', ecgError: undefined });
+    for (const fn of this.ecgListeners) fn(frame);
+  };
+
+  /**
+   * The page is going away: ask the strap to stop, without waiting (nothing can be awaited here). The
+   * flag stays, so the next connection makes sure.
+   */
+  private onPageHide = () => {
+    if (!this.ecgActive || !this.pmd) return;
+    this.ecgActive = false;
+    this.pmd.control.writeValueWithResponse(ECG_STOP).catch(() => undefined);
+  };
+
+  constructor() {
+    if (typeof window === 'undefined') return;
+    window.addEventListener('pagehide', this.onPageHide);
+    window.addEventListener('pageshow', () => void this.syncEcg());
   }
 
   private async readBattery(server: BluetoothRemoteGATTServer) {
@@ -263,6 +487,7 @@ class Strap {
   };
 
   private onDisconnected = () => {
+    this.resetEcg();
     if (!this.wantConnected) {
       this.set({ status: 'off', bpm: undefined });
       return;
@@ -282,20 +507,30 @@ class Strap {
     }
   }
 
+  /** Let go of the current device without the reconnection logic noticing. */
+  private drop() {
+    const d = this.device;
+    this.device = undefined;
+    this.resetEcg();
+    if (!d) return;
+    d.removeEventListener('gattserverdisconnected', this.onDisconnected);
+    try {
+      d.gatt?.disconnect();
+    } catch {
+      /* already gone */
+    }
+  }
+
   async disconnect() {
     this.wantConnected = false;
     this.stopWatching();
     if (this.retryTimer) clearTimeout(this.retryTimer);
-    const d = this.device;
-    this.device = undefined;
-    if (d) {
-      d.removeEventListener('gattserverdisconnected', this.onDisconnected);
-      try {
-        d.gatt?.disconnect();
-      } catch {
-        /* already gone */
-      }
+    if (this.ecgActive) {
+      this.ecgHold = true;
+      await Promise.race([this.syncEcg(), new Promise((r) => setTimeout(r, 3000))]);
+      if (this.wantConnected) return; // connected again meanwhile
     }
+    this.drop();
     this.set({ status: isBluetoothSupported() ? 'off' : 'unsupported', bpm: undefined, battery: undefined });
   }
 
@@ -303,6 +538,12 @@ class Strap {
   _reset() {
     this.sampleListeners.clear();
     this.stateListeners.clear();
+    this.ecgListeners.clear();
+    this.wantEcg = false;
+    this.ecgHold = false;
+    this.ecgActive = false;
+    this.pmd = undefined;
+    this.ecgQueue = Promise.resolve();
     this.device = undefined;
     this.wantConnected = false;
     this.state = { status: isBluetoothSupported() ? 'off' : 'unsupported' };

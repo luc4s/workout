@@ -1,4 +1,5 @@
 import Dexie, { type Table } from 'dexie';
+import { deleteEcg } from './ecg';
 import type { ForceFormat, ForceLength, Movement } from '../data/force';
 import type { ExerciseId, TemplateId } from '../data/types';
 import type { CoachStepNote, RunnerState } from '../logic/runner';
@@ -246,6 +247,8 @@ export interface Settings {
   readinessCheck?: boolean;
   /** Rest timer turns green only once HR has come down (default off). */
   hrGuidedRest?: boolean;
+  /** Save the strap's raw ECG during sessions (Polar H10; default off). Kept out of the backup: see `src/db/ecg.ts`. */
+  ecgRecord?: boolean;
   /** Name of the strap last paired, to reconnect without the picker. */
   strapName?: string;
   /** 2000 m test pace, seconds per 500 m; gives the rowing workouts their pace targets. */
@@ -352,4 +355,5 @@ export async function deleteSession(id: number) {
     await db.sets.where('sessionId').equals(id).delete();
     await db.sessions.delete(id);
   });
+  await deleteEcg(id).catch(() => undefined);
 }
