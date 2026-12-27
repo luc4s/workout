@@ -21,8 +21,9 @@ animated technique guides.
 - **Weight checklist** — before each session, lists the weight to prepare for every weighted
   exercise (from your last session plus any suggested increase); adjust it with +/− using your
   weight increment (Settings).
-- **Logging** — reps (per leg for split squats / pistols), added load, RIR (a required tap: no
-  default, so the number is yours), variation.
+- **Logging** — reps (per leg for split squats / pistols), added load and RIR on − / + controls with
+  the same button size on every set, plus variation. RIR starts empty and has to be set (no default, so
+  the number is yours); the first tap goes to the low (−) or high (+) end of the target.
   Past sessions can be edited in History, including the variation (for one set or all sets of
   that exercise in the session).
 - **Variations** — every exercise with options (push-up, pistol / archer squat, row, …) has a
@@ -153,7 +154,8 @@ How the runner holds to that, in `src/screens/runner/runner.css`:
   clipping. At 960 × 600 with both devices connected: ring 80px, readings 63px, targets and the
   next block 25px, the game status and pacer 18–19px.
 - `@media (max-height: 760px) and (orientation: landscape)` tightens the logging panel. The
-  case that needs it is the weighted split squat — two rep steppers *plus* a load stepper.
+  case that needs it is the weighted split squat with last session's strip — two rep steppers *plus*
+  load and RIR. The button height is one variable for all of them (`--entry-btn-h` on `.entry`).
 - Portrait stacks the two columns and goes back to scrolling.
 
 Sizes elsewhere come from the scale in `src/styles/global.css` (15px base, `--tap: 48px`,
@@ -186,7 +188,7 @@ Rowing is unaffected. Data in `src/data/force.ts`, logic in `src/logic/force.ts`
 - **Progression** — per movement, shared by both formats, with separate references for a push done
   first or after another push. Two full sessions at the top with 2+ RIR → one smallest step, which
   you can decline. 3+ RIR → one rep. 0–1 RIR, broken form or a missed minimum → one rep less or a
-  lighter setting. Skipped sets, an unknown RIR (`?`) and a missing leg change nothing. The first
+  lighter setting. Skipped sets, an unknown RIR (*RIR unsure*) and a missing leg change nothing. The first
   two single-leg RDL sessions are one easy set per leg.
 - **In session** — *Leave out* asks why: not enough time (neutral) or form / fatigue (counts as too
   hard). Pull-ups can switch to assisted for the sets left. No timer between blocks.

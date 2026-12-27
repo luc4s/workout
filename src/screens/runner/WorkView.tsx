@@ -133,7 +133,6 @@ export function WorkView(props: {
   };
 
   const setLabel = step.restPause ? `Mini-set ${step.restPause.mini} of ${step.restPause.of}` : `Set ${step.setNumber} of ${step.totalSets}`;
-  const repsHint = lastReps !== undefined ? `last time ${lastReps}` : undefined;
 
   return (
     <div className="work-grid">
@@ -234,81 +233,83 @@ export function WorkView(props: {
           </div>
         )}
 
-        {step.perSide ? (
-          <div className="reps-entry two">
-            <Stepper big label="Weaker leg · first" value={form.left} onChange={(v) => setForm((f) => ({ ...f, left: v }))} hint={null} hit={target !== undefined && form.left >= target} />
-            <Stepper big label={movement && form.right === 0 ? 'Other leg · not done' : 'Other leg · match reps'} value={form.right} onChange={(v) => setForm((f) => ({ ...f, right: v }))} hint={null} hit={target !== undefined && form.right >= target} />
-          </div>
-        ) : (
-          <div className="reps-entry">
-            <Stepper big label="Reps" value={form.reps} onChange={(v) => setForm((f) => ({ ...f, reps: v }))} hint={repsHint} hit={target !== undefined && form.reps >= target} />
-          </div>
-        )}
-
-        {loadable && (
-          <Stepper
-            label={movement && step.perSide ? 'Total load' : 'Added load'}
-            value={form.loadKg}
-            step={loadStep}
-            onChange={(v) => setForm((f) => ({ ...f, loadKg: v }))}
-            unit="kg"
-            hint={plan.loadKg !== undefined && form.loadKg !== plan.loadKg ? `planned +${plan.loadKg} kg` : undefined}
-          />
-        )}
-
-        <div className="stack tight">
-          <div className="rir-head">
-            <div className="stepper">
-              <div className="label">
-                Reps in reserve{movement && step.perSide ? ', lower of both legs' : ''}
-                {!answered ? ' — tap one' : ''}
-              </div>
+        {/* Same button size for every control of every set. */}
+        <div className="entry">
+          {step.perSide ? (
+            <>
+              <Stepper label="Weaker leg · first" value={form.left} onChange={(v) => setForm((f) => ({ ...f, left: v }))} hint={null} hit={target !== undefined && form.left >= target} />
+              <Stepper label={movement && form.right === 0 ? 'Other leg · not done' : 'Other leg · match reps'} value={form.right} onChange={(v) => setForm((f) => ({ ...f, right: v }))} hint={null} hit={target !== undefined && form.right >= target} />
+            </>
+          ) : (
+            <div className="wide">
+              <Stepper label="Reps" value={form.reps} onChange={(v) => setForm((f) => ({ ...f, reps: v }))} hint={null} hit={target !== undefined && form.reps >= target} />
             </div>
-              {movement && (
-                <button type="button" className={`chip mini${form.formBreak ? ' on' : ''}`} aria-pressed={!!form.formBreak} onClick={() => setForm((f) => ({ ...f, formBreak: !f.formBreak }))}>
-                  Form broke
-                </button>
-              )}
-          </div>
-          <div className={`rir-row${movement ? ' six' : ''}`}>
-            {[0, 1, 2, 3, 4].map((n) => (
-              <button
-                key={n}
-                type="button"
-                className={`chip${form.rir === n ? ' on' : ''}${n >= step.rir.min && n <= step.rir.max ? ' in-target' : ''}`}
-                onClick={() => setForm((f) => ({ ...f, rir: n, rirUnknown: false }))}
-              >
-                {n}
-                {n === 4 ? '+' : ''}
-              </button>
-            ))}
-            {movement && (
-              <button type="button" className={`chip${form.rirUnknown && form.rir === undefined ? ' on' : ''}`} aria-label="Not sure" onClick={() => setForm((f) => ({ ...f, rir: undefined, rirUnknown: true }))}>
-                ?
-              </button>
-            )}
+          )}
+          {loadable && (
+            <Stepper
+              label={movement && step.perSide ? 'Total load · kg' : 'Added load · kg'}
+              value={form.loadKg}
+              step={loadStep}
+              onChange={(v) => setForm((f) => ({ ...f, loadKg: v }))}
+              hint={plan.loadKg !== undefined && form.loadKg !== plan.loadKg ? `planned +${plan.loadKg} kg` : undefined}
+            />
+          )}
+          <div className={loadable ? undefined : 'wide'}>
+            {/* No default: the first tap picks the low or high end of the target. */}
+            <Stepper
+              label="Reps in reserve"
+              value={form.rir}
+              empty={form.rirUnknown ? '?' : '—'}
+              start={{ down: step.rir.min, up: Math.min(4, step.rir.max) }}
+              max={4}
+              format={(v) => (v === 4 ? '4+' : String(v))}
+              onChange={(v) => setForm((f) => ({ ...f, rir: v, rirUnknown: false }))}
+              hint={!answered ? `tap − or + · target ${rangeText(step.rir)}` : movement && step.perSide ? 'lower of both legs' : `target ${rangeText(step.rir)}`}
+              hit={form.rir !== undefined && form.rir >= step.rir.min && form.rir <= step.rir.max}
+            />
           </div>
         </div>
 
-        <button className="btn good huge block" onClick={submit} disabled={!canSubmit} title={!answered ? 'Tap your reps in reserve first' : undefined}>
+        {(movement || (remaining > 0 && step.totalSets > 1)) && (
+          <div className="set-extras">
+            {movement && (
+              <>
+                <button
+                  type="button"
+                  className={`chip${form.rirUnknown && form.rir === undefined ? ' on' : ''}`}
+                  aria-pressed={!!form.rirUnknown && form.rir === undefined}
+                  onClick={() => setForm((f) => ({ ...f, rir: undefined, rirUnknown: !(f.rirUnknown && f.rir === undefined) }))}
+                >
+                  RIR unsure
+                </button>
+                <button type="button" className={`chip${form.formBreak ? ' on' : ''}`} aria-pressed={!!form.formBreak} onClick={() => setForm((f) => ({ ...f, formBreak: !f.formBreak }))}>
+                  Form broke
+                </button>
+              </>
+            )}
+            {movement && !done && (
+              <button type="button" className="chip" onClick={() => setSkipOpen(true)}>
+                Leave out…
+              </button>
+            )}
+            {!movement && (
+              <button
+                type="button"
+                className="chip"
+                onClick={() => {
+                  if (confirm(`Skip the remaining ${remaining} set(s) of ${step.name}?`)) dispatch({ type: 'dropRemaining', slot: step.slot });
+                }}
+              >
+                Skip remaining {remaining} set{remaining > 1 ? 's' : ''} of this exercise
+              </button>
+            )}
+          </div>
+        )}
+
+        <button className="btn good huge block" onClick={submit} disabled={!canSubmit} title={!answered ? 'Set your reps in reserve first' : undefined}>
           <IconCheck width={30} height={30} /> {done ? (isLast ? 'Update & finish' : 'Update set') : isLast ? 'Done — finish' : 'Done set'}
         </button>
 
-        {movement && !done && (
-          <button type="button" className="btn small ghost" onClick={() => setSkipOpen(true)}>
-            Leave out {remaining > 0 ? `these ${remaining + 1} sets` : 'this set'}…
-          </button>
-        )}
-        {!movement && remaining > 0 && step.totalSets > 1 && (
-          <button
-            className="btn small ghost"
-            onClick={() => {
-              if (confirm(`Skip the remaining ${remaining} set(s) of ${step.name}?`)) dispatch({ type: 'dropRemaining', slot: step.slot });
-            }}
-          >
-            Skip remaining {remaining} set{remaining > 1 ? 's' : ''} of this exercise
-          </button>
-        )}
         <div className="faint work-note">A rep counts only at full range with controlled tempo — form breaks = set over.</div>
       </section>
 
