@@ -6,7 +6,7 @@ import { downloadBlob } from '../../db/backup';
 import { saveSettings, type SessionRecord, type Settings } from '../../db/db';
 import { ecgOf } from '../../db/ecg';
 import { strap } from '../../hr/ble';
-import { ecgCsv, ecgRecorder, ecgStats } from '../../hr/ecg';
+import { ecgFile, ecgRecorder, ecgStats } from '../../hr/ecg';
 import { recorder } from '../../hr/recorder';
 import { useStrap } from '../../hr/useHeartRate';
 
@@ -56,18 +56,20 @@ export function EcgSettings({ settings }: { settings: Settings }) {
 /** Session page: how much raw ECG was saved, and its export. Nothing without a recording. */
 export function SessionEcgCard({ session }: { session: SessionRecord }) {
   const chunks = useLiveQuery(() => ecgOf(session.id!).catch(() => []), [session.id]);
-  const [failed, setFailed] = useState(false);
+  const [state, setState] = useState<'idle' | 'busy' | 'failed'>('idle');
   if (!chunks?.length) return null;
   const s = ecgStats(chunks);
-  const save = () => {
+  const save = async () => {
+    setState('busy');
     try {
+      const { blob, ext } = await ecgFile(chunks);
       const d = new Date(session.startedAt);
       const two = (n: number) => String(n).padStart(2, '0');
-      const name = `ecg-${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}-${two(d.getHours())}${two(d.getMinutes())}.csv`;
-      downloadBlob(new Blob(ecgCsv(chunks), { type: 'text/csv' }), name);
-      setFailed(false);
+      const name = `ecg-${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}-${two(d.getHours())}${two(d.getMinutes())}.${ext}`;
+      downloadBlob(blob, name);
+      setState('idle');
     } catch {
-      setFailed(true);
+      setState('failed');
     }
   };
   return (
@@ -79,14 +81,14 @@ export function SessionEcgCard({ session }: { session: SessionRecord }) {
             {formatClock(s.seconds)} recorded · {s.gaps === 0 ? 'no gaps' : `${s.gaps} gap${s.gaps > 1 ? 's' : ''}`} · {(s.bytes / 1e6).toFixed(1)} MB
           </div>
         </div>
-        <button type="button" className="btn" onClick={save}>
-          Export ECG (CSV)
+        <button type="button" className="btn" onClick={() => void save()} disabled={state === 'busy'}>
+          {state === 'busy' ? 'Preparing…' : 'Export ECG'}
         </button>
       </div>
       <div className="faint" style={{ fontSize: 13 }}>
-        One line per sample, in microvolts. Not part of the JSON backup, and deleted with the session. Single-lead signal, not for diagnosis.
+        Compressed CSV (.csv.gz), one line per sample, in microvolts. Not part of the JSON backup, and deleted with the session. Single-lead signal, not for diagnosis.
       </div>
-      {failed && <Note kind="warn">The export failed.</Note>}
+      {state === 'failed' && <Note kind="warn">The export failed.</Note>}
     </div>
   );
 }

@@ -4,7 +4,7 @@ import { exportBackup, importBackup } from '../db/backup';
 import { db, deleteSession, saveSettings } from '../db/db';
 import { deleteEcg, ecgDb, ecgOf } from '../db/ecg';
 import { strap, type EcgFrame } from './ble';
-import { ecgCsv, ecgRecorder, ecgStats, EcgTimeline } from './ecg';
+import { ecgCsv, ecgFile, ecgRecorder, ecgStats, EcgTimeline } from './ecg';
 import { ECG_START, parseControl, parseEcg, PMD_CONTROL, PMD_DATA, PMD_SERVICE } from './pmd';
 
 const DT = 1000 / 130;
@@ -142,6 +142,19 @@ describe('time line', () => {
     expect(r).toHaveLength(3);
     expect(r[1].startedAt - r[0].endedAt).toBeCloseTo(74 * DT, 3);
     expect(r[2].endedAt).toBe(52_000);
+  });
+});
+
+describe('export', () => {
+  it('is gzipped CSV that unpacks to exactly the same text', async () => {
+    const uv = Int16Array.from({ length: 13_000 }, (_, i) => Math.round(900 * Math.sin(i / 20)));
+    const chunks = [{ sessionId: 1, startedAt: 1_798_409_077_878, endedAt: 1_798_409_077_878 + (uv.length - 1) * DT, uv }];
+    const csv = ecgCsv(chunks).join('');
+    const { blob, ext } = await ecgFile(chunks);
+    expect(ext).toBe('csv.gz');
+    expect(blob.size).toBeLessThan(csv.length / 3);
+    const back = await new Response(blob.stream().pipeThrough(new DecompressionStream('gzip'))).text();
+    expect(back).toBe(csv);
   });
 });
 

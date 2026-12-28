@@ -265,8 +265,10 @@ a second, in microvolts. It is a record, not shown as a trace and never sent to 
   specification). A strap paired before this existed has to be paired once more (*Pair again for ECG*),
   because the browser only allows the services asked for at pairing. Other straps have no ECG.
 - **Storage**: a separate IndexedDB database, `workout-ecg` (`src/db/ecg.ts`), about 1 MB per hour, saved
-  every 10 s. **Not in the JSON backup**: export it per session from History (CSV: `epoch_ms`, `seconds`,
-  `ecg_uV`; roughly 13 MB per hour). It is deleted with its session.
+  every 10 s. **Not in the JSON backup**: export it per session from History as `.csv.gz`
+  (columns `epoch_ms`, `seconds`, `ecg_uV`; roughly 3 MB per hour, 14 once unpacked). It is deleted with its
+  session. The stored samples are not compressed: that would only save about 0.4 MB per hour, and would
+  slow the last save when the page closes.
 - **Time**: samples follow the strap's clock, anchored to the tablet's when the stream starts. Lost packets
   and disconnections are gaps, never filled in.
 - **Strap battery**: an H10 whose stream is never stopped stays awake until its battery is empty (Polar's

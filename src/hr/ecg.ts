@@ -149,6 +149,14 @@ export function ecgStats(chunks: EcgChunk[]): EcgStats {
   return { samples, seconds: samples / ECG_HZ, gaps, bytes };
 }
 
+/** The export: gzipped CSV (about a fifth of the size), or plain CSV where the browser cannot compress. */
+export async function ecgFile(chunks: EcgChunk[]): Promise<{ blob: Blob; ext: string }> {
+  const csv = new Blob(ecgCsv(chunks), { type: 'text/csv' });
+  if (typeof CompressionStream === 'undefined') return { blob: csv, ext: 'csv' };
+  const packed = await new Response(csv.stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
+  return { blob: new Blob([packed], { type: 'application/gzip' }), ext: 'csv.gz' };
+}
+
 /** CSV, one line per sample; returned in parts so an hour of ECG is not built as one string. */
 export function ecgCsv(chunks: EcgChunk[]): string[] {
   const t0 = chunks[0]?.startedAt ?? 0;
