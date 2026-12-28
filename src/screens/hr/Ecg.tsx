@@ -26,7 +26,7 @@ export function EcgStatusNote({ settings }: { settings: Partial<Settings> | unde
       </div>
     );
   if (st.ecg === 'unsupported') return <div className="muted">Raw ECG: this strap does not offer it (a Polar H10 does).</div>;
-  if (st.ecg === 'error') return <div className="muted">Raw ECG did not start: {st.ecgError} Heart rate is not affected.</div>;
+  if (st.ecg === 'error') return <div className="muted">Raw ECG {st.ecgError}. Heart rate is not affected.</div>;
   if (st.ecg === 'ready') return <div className="muted">Raw ECG: ready, it records during sessions.</div>;
   if (st.ecg === 'starting') return <div className="muted">Raw ECG: starting…</div>;
   if (st.ecg === 'on') return <div className="muted">Raw ECG: recording.</div>;

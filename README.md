@@ -273,7 +273,8 @@ a second, in microvolts. It is a record, not shown as a trace and never sent to 
   and disconnections are gaps, never filled in.
 - **Strap battery**: an H10 whose stream is never stopped stays awake until its battery is empty (Polar's
   known issue). The app stops the stream at the end of a session, on *Disconnect* and when the page
-  closes; if it was cut before that, it does so at the next connection.
+  closes; if it was cut before that, it does so at the next connection. A start or stop that fails is tried
+  again a few times. Only one window of the app streams at a time.
 - Movement and muscle activity show up in the signal during strength sets. Not for diagnosis.
 
 ## Rowing

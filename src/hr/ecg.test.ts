@@ -1,5 +1,5 @@
 import 'fake-indexeddb/auto';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { exportBackup, importBackup } from '../db/backup';
 import { db, deleteSession, saveSettings } from '../db/db';
 import { deleteEcg, ecgDb, ecgOf } from '../db/ecg';
@@ -23,7 +23,7 @@ function packet(lastMs: number, uv: number[]): DataView {
 /** A strap with heart rate and (optionally refused or missing) PMD. `running` survives disconnections, like the H10. */
 function fakeH10(pmd: 'ok' | 'blocked' | 'missing' = 'ok') {
   const log: string[] = [];
-  const h = { running: false, clock: 5_000_000, pmd, silent: false };
+  const h = { running: false, clock: 5_000_000, pmd, fail: 0, silent: 0 };
   const char = () => {
     const c = Object.assign(new EventTarget(), { value: undefined as DataView | undefined, startNotifications: async () => c, readValue: async () => new DataView(new Uint8Array([80]).buffer) });
     return c;
@@ -37,7 +37,8 @@ function fakeH10(pmd: 'ok' | 'blocked' | 'missing' = 'ok') {
   const write = async (b: Uint8Array) => {
     const op = b[0];
     log.push(op === 2 ? 'start' : 'stop');
-    if (h.silent) return;
+    if (h.fail && h.fail--) throw Object.assign(new Error('GATT operation already in progress.'), { name: 'NetworkError' });
+    if (h.silent && h.silent--) return;
     const status = op === 2 ? (h.running ? 6 : 0) : h.running ? 0 : 6;
     h.running = op === 2;
     queueMicrotask(() => emit(control, new DataView(new Uint8Array([0xf0, op, 0, status, 0]).buffer)));
@@ -75,8 +76,13 @@ function fakeH10(pmd: 'ok' | 'blocked' | 'missing' = 'ok') {
   };
 }
 
-function install(dev: unknown) {
-  Object.defineProperty(globalThis, 'navigator', { value: { bluetooth: { getDevices: async () => [dev], requestDevice: async () => dev } }, configurable: true });
+/** Web Locks as seen by one window; `other` is held by another one. */
+function fakeLocks(other: { held: boolean }) {
+  return { request: async (_: string, __: unknown, fn: (l: unknown) => unknown) => fn(other.held ? null : {}) };
+}
+
+function install(dev: unknown, locks?: unknown) {
+  Object.defineProperty(globalThis, 'navigator', { value: { locks, bluetooth: { getDevices: async () => [dev], requestDevice: async () => dev } }, configurable: true });
 }
 const flush = async () => {
   for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
@@ -255,6 +261,65 @@ describe('recording', () => {
     await strap.disconnect();
     expect(h10.h.running).toBe(false);
     expect(strap.state.status).toBe('off');
+  });
+
+  it('tries a failed start again, and a failed stop', async () => {
+    const h10 = fakeH10();
+    install(h10.dev);
+    strap._reset();
+    await strap.connect();
+    await flush();
+    vi.useFakeTimers();
+    try {
+      h10.h.fail = 1;
+      await strap.setEcg(true);
+      expect(strap.state).toMatchObject({ status: 'on', ecg: 'error', ecgError: 'could not start: GATT operation already in progress' });
+      await vi.advanceTimersByTimeAsync(3100);
+      expect(h10.h.running).toBe(true);
+      h10.send(73);
+      expect(strap.state.ecg).toBe('on');
+      h10.h.fail = 1;
+      await strap.setEcg(false);
+      expect(h10.h.running).toBe(true);
+      expect(store.size).toBe(1);
+      expect(strap.state.ecgError).toMatch(/^could not be stopped yet/);
+      await vi.advanceTimersByTimeAsync(3100);
+      expect(h10.h.running).toBe(false);
+      expect(strap.state.ecg).toBe('ready');
+      expect(store.size).toBe(0);
+      // Gives up after a while instead of asking for ever.
+      h10.h.fail = 100;
+      await strap.setEcg(true);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(100 - h10.h.fail).toBe(6);
+      h10.h.fail = 0;
+      // No answer at all counts as a failure too.
+      h10.h.silent = 1;
+      void strap.setEcg(true);
+      await vi.advanceTimersByTimeAsync(8200);
+      expect(h10.h.running).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('leaves a stream alone while another window records it', async () => {
+    const h10 = fakeH10();
+    const other = { held: true };
+    h10.h.running = true;
+    store.set('ecg-streaming', '1');
+    install(h10.dev, fakeLocks(other));
+    strap._reset();
+    await strap.connect();
+    await flush();
+    expect(h10.log).toEqual([]);
+    await strap.setEcg(true);
+    expect(strap.state.ecgError).toMatch(/another window/);
+    expect(h10.log).toEqual([]);
+    other.held = false; // that window was closed without stopping it
+    await strap.setEcg(false);
+    expect(h10.log).toEqual(['stop']);
+    expect(store.size).toBe(0);
   });
 
   it('starts again after the strap was lost, with a gap', async () => {

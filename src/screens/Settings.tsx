@@ -5,7 +5,9 @@ import { ORIGINAL_SLOTS, PRESCRIPTIONS, PULLUP_ROADMAP, templateOfKey } from '..
 import { db, DEFAULT_SETTINGS, saveSettings, type Settings } from '../db/db';
 import { ecgDb } from '../db/ecg';
 import { ecgRecorder } from '../hr/ecg';
-import { downloadJson, exportBackup, importBackup } from '../db/backup';
+import { recorder } from '../hr/recorder';
+import { rowerRecorder } from '../rower/recorder';
+import { downloadJson, exportBackup, importBackup, validateBackup } from '../db/backup';
 import { Chips, Note, Stepper, ToggleRow } from '../components/controls';
 import { labelOf } from '../logic/schedule';
 import { forceStep } from '../logic/force';
@@ -138,6 +140,9 @@ export default function SettingsScreen() {
                 try {
                   const json = JSON.parse(await file.text());
                   if (!confirm('Importing replaces all data on this device with the backup. Raw ECG recordings of sessions that are not in the backup are deleted. Continue?')) return;
+                  validateBackup(json);
+                  // A running session ends here: its recorders must not write into the imported ones.
+                  await Promise.all([ecgRecorder.stop(), recorder.stop(), rowerRecorder.stop()]);
                   const res = await importBackup(json);
                   setMessage({ kind: 'good', text: `Imported ${res.sessions} sessions and ${res.sets} sets.` });
                 } catch (err) {

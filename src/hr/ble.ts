@@ -97,6 +97,35 @@ const ecgFlag = {
   },
 };
 
+/**
+ * Held by the window that streams, so a second window does not take a live stream for a leftover one.
+ * The browser releases it when the window closes or crashes.
+ */
+const ecgLock = {
+  release: undefined as (() => void) | undefined,
+  /** False when another window has it. */
+  take(): Promise<boolean> {
+    const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
+    if (this.release || !locks) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      locks
+        .request(ECG_FLAG, { ifAvailable: true }, (lock) => {
+          resolve(!!lock);
+          return lock ? new Promise<void>((r) => (this.release = r)) : undefined;
+        })
+        .catch(() => resolve(true));
+    });
+  },
+  drop() {
+    this.release?.();
+    this.release = undefined;
+  },
+};
+
+/** A failed ECG start or stop is tried again, this many times and this far apart. */
+const ECG_RETRIES = 5;
+const ECG_RETRY_MS = 3000;
+
 type SampleListener = (s: HrSample) => void;
 type StateListener = (s: StrapState) => void;
 type EcgListener = (f: EcgFrame) => void;
@@ -170,6 +199,10 @@ class Strap {
   private ecgHold = false;
   private ecgActive = false;
   private ecgFirst = false;
+  /** This window started a stream and the strap has not confirmed its stop. */
+  private ecgOpen = false;
+  private ecgTries = 0;
+  private ecgRetry?: ReturnType<typeof setTimeout>;
   private ecgQueue: Promise<void> = Promise.resolve();
   private pmd?: { control: BluetoothRemoteGATTCharacteristic; data: BluetoothRemoteGATTCharacteristic };
   private onReply?: (r: { op: number; status: number }) => void;
@@ -347,21 +380,29 @@ class Strap {
   /** Ask for the ECG stream (or stop it); it also starts again after a reconnection. Never throws. */
   setEcg(on: boolean): Promise<void> {
     this.wantEcg = on;
+    this.ecgTries = 0;
     return this.syncEcg();
   }
 
   private resetEcg() {
     this.pmd = undefined;
     this.ecgActive = false;
+    this.ecgTries = 0;
+    clearTimeout(this.ecgRetry);
     if (this.state.ecg) this.set({ ecg: undefined, ecgError: undefined });
   }
 
   private syncEcg(): Promise<void> {
+    clearTimeout(this.ecgRetry);
     this.ecgQueue = this.ecgQueue.then(async () => {
       try {
         await this.applyEcg();
+        this.ecgTries = 0;
       } catch (e) {
-        if (this.device?.gatt?.connected) this.set({ ecg: 'error', ecgError: e instanceof Error ? e.message : String(e) });
+        if (!this.device?.gatt?.connected) return;
+        const what = this.wantEcg && !this.ecgHold ? 'could not start' : 'could not be stopped yet';
+        this.set({ ecg: 'error', ecgError: `${what}: ${(e instanceof Error ? e.message : String(e)).replace(/\.$/, '')}` });
+        if (this.ecgTries++ < ECG_RETRIES) this.ecgRetry = setTimeout(() => void this.syncEcg(), ECG_RETRY_MS);
       }
     });
     return this.ecgQueue;
@@ -387,6 +428,7 @@ class Strap {
     const want = this.wantEcg && !this.ecgHold;
     if (want && !this.ecgActive) {
       const { control, data } = this.pmd;
+      if (!(await ecgLock.take())) throw new Error('another window of the app is recording it');
       this.set({ ecg: 'starting', ecgError: undefined });
       control.addEventListener('characteristicvaluechanged', this.onControl);
       data.addEventListener('characteristicvaluechanged', this.onEcgData);
@@ -394,28 +436,38 @@ class Strap {
       await data.startNotifications();
       ecgFlag.set(true);
       this.ecgFirst = true;
+      this.ecgOpen = true;
       this.ecgActive = true;
-      let status = await this.command(ECG_START, OP_START);
-      if (status === PMD_ALREADY) {
-        // Left running by an earlier connection: start it afresh for this one.
-        await this.command(ECG_STOP, OP_STOP);
-        this.ecgFirst = true;
-        status = await this.command(ECG_START, OP_START);
-      }
-      if (status !== PMD_OK && status !== PMD_ALREADY) {
+      try {
+        let status = await this.command(ECG_START, OP_START);
+        if (status === PMD_ALREADY) {
+          // Left running by an earlier connection: start it afresh for this one.
+          await this.command(ECG_STOP, OP_STOP);
+          this.ecgFirst = true;
+          status = await this.command(ECG_START, OP_START);
+        }
+        if (status !== PMD_OK && status !== PMD_ALREADY) throw new Error(pmdError(status));
+      } catch (e) {
+        // Samples are coming in: only the answer was lost.
+        if (this.ecgActive && !this.ecgFirst) return;
+        // Whether it runs is not known: the flag stays until a stop is confirmed.
         this.ecgActive = false;
-        ecgFlag.set(false);
-        throw new Error(pmdError(status));
+        throw e;
       }
-    } else if (!want && (this.ecgActive || ecgFlag.get())) {
+    } else if (!want && (this.ecgOpen || ecgFlag.get())) {
+      // Not started here: a leftover, unless another window is recording right now.
+      if (!(await ecgLock.take())) return;
       const { control } = this.pmd;
       if (!this.ecgActive) {
         control.addEventListener('characteristicvaluechanged', this.onControl);
         await control.startNotifications();
       }
       this.ecgActive = false;
-      await this.command(ECG_STOP, OP_STOP);
+      const status = await this.command(ECG_STOP, OP_STOP);
+      if (status !== PMD_OK && status !== PMD_ALREADY) throw new Error(pmdError(status));
+      this.ecgOpen = false;
       ecgFlag.set(false);
+      ecgLock.drop();
       this.set({ ecg: 'ready', ecgError: undefined });
     }
   }
@@ -460,7 +512,7 @@ class Strap {
    * flag stays, so the next connection makes sure.
    */
   private onPageHide = () => {
-    if (!this.ecgActive || !this.pmd) return;
+    if (!this.ecgOpen || !this.pmd) return;
     this.ecgActive = false;
     this.pmd.control.writeValueWithResponse(ECG_STOP).catch(() => undefined);
   };
@@ -525,7 +577,7 @@ class Strap {
     this.wantConnected = false;
     this.stopWatching();
     if (this.retryTimer) clearTimeout(this.retryTimer);
-    if (this.ecgActive) {
+    if (this.ecgOpen && this.pmd) {
       this.ecgHold = true;
       await Promise.race([this.syncEcg(), new Promise((r) => setTimeout(r, 3000))]);
       if (this.wantConnected) return; // connected again meanwhile
@@ -542,6 +594,10 @@ class Strap {
     this.wantEcg = false;
     this.ecgHold = false;
     this.ecgActive = false;
+    this.ecgOpen = false;
+    this.ecgTries = 0;
+    clearTimeout(this.ecgRetry);
+    ecgLock.drop();
     this.pmd = undefined;
     this.ecgQueue = Promise.resolve();
     this.device = undefined;
