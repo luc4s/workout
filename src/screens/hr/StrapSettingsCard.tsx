@@ -5,6 +5,7 @@ import { db, DEFAULT_SETTINGS, saveSettings, type Settings } from '../../db/db';
 import { isBluetoothSupported, strap } from '../../hr/ble';
 import { estimateHrMax, hrMaxOf, kcalMissing, profileOf } from '../../hr/metrics';
 import { saveProfile } from '../../hr/recorder';
+import { EcgSettings } from './Ecg';
 import { useStrap } from '../../hr/useHeartRate';
 import { fmtPace, parsePace } from '../../logic/rowing';
 
@@ -139,6 +140,7 @@ export function StrapSettingsCard() {
         checked={!!s.hrGuidedRest}
         onChange={(v) => saveSettings({ hrGuidedRest: v })}
       />
+      <EcgSettings settings={s} />
       <div className="faint" style={{ fontSize: 14 }}>
         Calories are the Keytel HR estimate (fitted on steady cardio; strength sessions read high). Training load is Banister TRIMP once a resting HR
         is known, Edwards zone TRIMP before that. Body weight comes from the "You" card.

@@ -257,6 +257,26 @@ What the numbers are (`src/hr/metrics.ts`):
   in a 60 s seated check, compared with the baseline of your previous checks (needs three). Low HRV
   or a raised resting HR → caution / run down and a bad-day suggestion. Not a medical tool.
 
+### Raw ECG (Polar H10, off by default)
+
+Settings → *Record raw ECG* saves the strap's electrical signal during sessions: one lead, 130 samples
+a second, in microvolts. It is a record, not shown as a trace and never sent to Claude.
+- **Protocol**: Polar's own PMD service (`src/hr/pmd.ts`, from Polar's *online measurement*
+  specification). A strap paired before this existed has to be paired once more (*Pair again for ECG*),
+  because the browser only allows the services asked for at pairing. Other straps have no ECG.
+- **Storage**: a separate IndexedDB database, `workout-ecg` (`src/db/ecg.ts`), about 1 MB per hour, saved
+  every 10 s. **Not in the JSON backup**: export it per session from History as `.csv.gz`
+  (columns `epoch_ms`, `seconds`, `ecg_uV`; roughly 3 MB per hour, 14 once unpacked). It is deleted with its
+  session. The stored samples are not compressed: that would only save about 0.4 MB per hour, and would
+  slow the last save when the page closes.
+- **Time**: samples follow the strap's clock, anchored to the tablet's when the stream starts. Lost packets
+  and disconnections are gaps, never filled in.
+- **Strap battery**: an H10 whose stream is never stopped stays awake until its battery is empty (Polar's
+  known issue). The app stops the stream at the end of a session, on *Disconnect* and when the page
+  closes; if it was cut before that, it does so at the next connection. A start or stop that fails is tried
+  again a few times. Only one window of the app streams at a time.
+- Movement and muscle activity show up in the signal during strength sets. Not for diagnosis.
+
 ## Rowing
 
 `src/data/program.ts` encodes the four workouts of *Séances rameur — Perte de gras & VO2max*
@@ -359,7 +379,7 @@ vendor decoder. Pairing works only while the app is on screen; wake the console 
   runner badge, summary card
 - `src/hr/` — heart-rate strap: `ble.ts` (Web Bluetooth, 0x2A37 parser), `recorder.ts` (1 Hz recording
   into the session, set recovery, session summary), `metrics.ts` (zones, TRIMP, calories, HRV,
-  readiness), `useHeartRate.ts`; `src/screens/hr/` — strap settings, runner badge, rest HR, readiness
+  readiness), `useHeartRate.ts`, `pmd.ts` + `ecg.ts` (raw ECG protocol, recorder, CSV); `src/screens/hr/` — strap settings, runner badge, rest HR, readiness
   check, session HR card
 - `src/coach/` — the Claude layer: `client.ts` (SDK call, fallback, usage), `schema.ts` (JSON
   schemas + guards), `prompts.ts` (system prompt generated from the program), `context.ts` (what is

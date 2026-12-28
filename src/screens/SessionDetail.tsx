@@ -3,6 +3,7 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { isForceVariant } from '../data/force';
 import { prescriptionFor, sessionName } from '../data/program';
+import { SessionEcgCard } from './hr/Ecg';
 import { db, deleteSession, getSettings, saveSettings, type SetRecord } from '../db/db';
 import { Sheet, Stepper, VariationSelect } from '../components/controls';
 import { formatClock } from '../hooks/useNow';
@@ -105,6 +106,8 @@ export default function SessionDetail() {
           </table>
         </div>
       )}
+
+      <SessionEcgCard session={session} />
 
       <Sheet open={!!editing} onClose={() => setEditing(undefined)}>
         {editing && <EditSet set={editing} variantId={session.variantId} onDone={() => setEditing(undefined)} />}

@@ -2,6 +2,7 @@ import { FORCE_PRESCRIPTIONS, forceBlock, forceLengthOf, forceWarmup, isAdaptive
 import { getTemplate, getVariant, PULLUP_ROADMAP } from '../data/program';
 import type { IntervalPhase, Prescription, TemplateId } from '../data/types';
 import { db, getSettings, saveRunner, saveSettings, type ForceSession, type SessionFlags, type SessionRecord, type SetHr, type SetRecord, type Settings } from '../db/db';
+import { ecgRecorder } from '../hr/ecg';
 import { finalizeHr, recorder } from '../hr/recorder';
 import { finalizeRower, rowerRecorder } from '../rower/recorder';
 import { gameInputOf, gameSummary, scoreTimeline } from './rowgame';
@@ -288,6 +289,8 @@ export async function finishSession(runner: RunnerState, extra: { notes?: string
   const coach = { ...current?.coach, targets, ...(runner.coach?.notes && Object.keys(runner.coach.notes).length ? { notes: runner.coach.notes } : {}) };
   await db.sessions.update(runner.sessionId, { endedAt: Date.now(), flags: runner.flags, coach, ...(runner.force ? { force: runner.force } : {}), ...extra });
   await saveRunner(undefined);
+  // Saved in the background: the raw ECG never holds up the end of a session.
+  if (ecgRecorder.sessionId === runner.sessionId) void ecgRecorder.stop();
   await finalizeHr(runner.sessionId);
   await finalizeRower(runner.sessionId);
   const interval = runner.steps.find((s) => s.kind === 'interval');
@@ -317,6 +320,7 @@ export async function abandonSession(runner: RunnerState) {
     await db.sessions.delete(runner.sessionId);
   });
   await saveRunner(undefined);
+  void ecgRecorder.discard(runner.sessionId);
 }
 
 export async function advanceStage(to: number) {
